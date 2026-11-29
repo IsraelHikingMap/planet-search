@@ -73,7 +73,7 @@ public class PlanetSearchProfile implements Profile {
   /**
    * The lines of the routes whose trail heads are on {@link #POINTS_LAYER_NAME},
    * so a route is found by any part of it that crosses the viewport. Each line
-   * has its trail head's id and attributes, a {@code poiId} and a {@code color}.
+   * has its trail head's id and attributes, and a {@code poiId}.
    */
   public static final String ROUTES_LAYER_NAME = "global_routes";
 
@@ -168,7 +168,6 @@ public class PlanetSearchProfile implements Profile {
     var info = new RelationInfo(relation.id());
 
     info.pointDocument = this.context.documentFactory().buildRouteRelationDocument(relation, category);
-    info.color = RouteColor.of(relation, info.pointDocument.name, relation.id());
     if (waysMemberIds.size() > 0) {
       info.firstMemberId = waysMemberIds.getFirst();
       info.secondMemberId = waysMemberIds.size() > 1 ? waysMemberIds.get(1) : -1;
@@ -285,7 +284,7 @@ public class PlanetSearchProfile implements Profile {
           .setAttr("identifier", feature.getString("identifier"))
           .setAttr("poiUserId", feature.getString("poiUserId"))
           .setId(feature.id());
-      setRouteProperties(routeFeature, pointDocument, docId, RouteColor.of(feature, pointDocument.name, feature.id()));
+      setRouteProperties(routeFeature, pointDocument, docId);
     }
   }
 
@@ -305,7 +304,7 @@ public class PlanetSearchProfile implements Profile {
           && !relation.pointDocument.name.isEmpty()) {
         var routeFeature = features.line(ROUTES_LAYER_NAME)
             .setId(relation.vectorTileFeatureId(config.featureSourceIdMultiplier()));
-        setRouteProperties(routeFeature, relation.pointDocument, RELATION_DOC_ID_PREFIX + relation.id(), relation.color);
+        setRouteProperties(routeFeature, relation.pointDocument, RELATION_DOC_ID_PREFIX + relation.id());
       }
       synchronized (relation) {
         dropUntrackedRelationMembers(relation);
@@ -388,8 +387,7 @@ public class PlanetSearchProfile implements Profile {
         setFeaturePropertiesFromPointDocument(tileFeature, pointDocument);
 
         var routeFeature = features.geometry(ROUTES_LAYER_NAME, mergedFeature.geometry).setId(tileId);
-        setRouteProperties(routeFeature, pointDocument, docId,
-            RouteColor.of(minIdFeature, pointDocument.name, mergedFeature.minId));
+        setRouteProperties(routeFeature, pointDocument, docId);
       }
     }
     return true;
@@ -893,15 +891,14 @@ public class PlanetSearchProfile implements Profile {
   }
 
   /**
-   * A route line has its trail head's attributes, the id of its search document
-   * — which also keeps two routes otherwise alike from being merged into one
-   * line — and its color. It is kept however short, as it is what a route
-   * crossing the viewport is found by.
+   * A route line has its trail head's attributes and the id of its search
+   * document, which also keeps two routes otherwise alike from being merged
+   * into one line. It is kept however short, as it is what a route crossing the
+   * viewport is found by.
    */
-  private void setRouteProperties(Feature routeFeature, PointDocument pointDocument, String poiId, String color) {
+  private void setRouteProperties(Feature routeFeature, PointDocument pointDocument, String poiId) {
     setFeaturePropertiesFromPointDocument(routeFeature, pointDocument);
     routeFeature.setAttr("poiId", poiId)
-        .setAttr("color", color)
         .setMinPixelSize(0)
         .setBufferPixels(4);
   }
