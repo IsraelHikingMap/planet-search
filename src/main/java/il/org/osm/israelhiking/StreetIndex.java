@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
@@ -179,12 +180,15 @@ final class StreetIndex {
    * street. Blocks are decoded on a bounded pool — the queue is small on
    * purpose, so a slow consumer stalls the reader rather than letting undecoded
    * blocks pile up in memory, which is the thing this whole class is avoiding.
+   * The reader waits for room in the queue rather than decoding a block itself:
+   * while it decoded, the workers emptied the queue and stood idle, and 3M
+   * north-america streets took 134 s instead of 98.
    */
   private void rescan(LongLongHashMap coordinateByWayId) throws IOException {
     long startTime = System.currentTimeMillis();
     var emitted = new LongAdder();
     var executor = new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS,
-        new ArrayBlockingQueue<>(threads * 2), new ThreadPoolExecutor.CallerRunsPolicy());
+        new ArrayBlockingQueue<>(threads * 2), StreetIndex::waitForRoom);
     try {
       var blocks = OsmWayBlocks.of(osmPath);
       LOGGER.info("Street index: reading the {} of {} blocks of {} that can hold ways",
@@ -217,6 +221,19 @@ final class StreetIndex {
     }
     LOGGER.info("Street index: built {} street documents from {} in {}ms (heap used ~{} MB)",
         emitted.sum(), osmPath, System.currentTimeMillis() - startTime, usedHeapMegabytes());
+  }
+
+  /** Queues a block for the workers, waiting while the queue is full. */
+  private static void waitForRoom(Runnable task, ThreadPoolExecutor executor) {
+    if (executor.isShutdown()) {
+      throw new RejectedExecutionException("The street reader was shut down");
+    }
+    try {
+      executor.getQueue().put(task);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new RejectedExecutionException("Interrupted while queueing a block of streets", e);
+    }
   }
 
   /** The way ids that represent the merged streets, smallest first. */
