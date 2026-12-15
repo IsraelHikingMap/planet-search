@@ -1,10 +1,9 @@
 package il.org.osm.israelhiking;
 
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 import com.onthegomap.planetiler.reader.WithTags;
 
@@ -70,17 +69,31 @@ final class OsmNames {
   /**
    * The alternative names of a feature for one language, read from tags such as
    * {@code alt_name} / {@code loc_name}. The "default" language reads the
-   * unsuffixed tags; each tag may hold several {@code ;}-separated names.
+   * unsuffixed tags; each tag may hold several {@code ;}-separated names. Read
+   * for every language of every feature, and most have none, so a feature
+   * without them costs no allocation.
    */
   static List<String> alternativeNames(WithTags feature, String language) {
     boolean isDefault = "default".equals(language);
-    return ALTERNATIVE_NAME_TAGS.stream()
-        .map(tag -> feature.getString(isDefault ? tag : localizedKey(tag, language)))
-        .filter(Objects::nonNull)
-        .flatMap(value -> Arrays.stream(value.split(";")))
-        .map(String::trim)
-        .filter(s -> !s.isEmpty())
-        .distinct()
-        .toList();
+    List<String> names = null;
+    for (String tag : ALTERNATIVE_NAME_TAGS) {
+      String value = feature.getString(isDefault ? tag : localizedKey(tag, language));
+      if (value == null) {
+        continue;
+      }
+      for (String part : value.split(";")) {
+        String name = part.trim();
+        if (name.isEmpty()) {
+          continue;
+        }
+        if (names == null) {
+          names = new ArrayList<>(2);
+        }
+        if (!names.contains(name)) {
+          names.add(name);
+        }
+      }
+    }
+    return names == null ? List.of() : List.copyOf(names);
   }
 }

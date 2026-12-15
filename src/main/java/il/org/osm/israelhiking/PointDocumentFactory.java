@@ -1,10 +1,8 @@
 package il.org.osm.israelhiking;
 
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 import org.apache.commons.lang3.math.NumberUtils;
 
@@ -33,13 +31,11 @@ final class PointDocumentFactory {
   }
 
   static final void CoalesceIntoMap(Map<String, String> map, String language, String... strings) {
-    var value = Arrays.stream(strings)
-        .filter(Objects::nonNull)
-        .filter(s -> !s.isEmpty())
-        .findFirst()
-        .orElse(null);
-    if (value != null) {
-      map.put(language, value);
+    for (String value : strings) {
+      if (value != null && !value.isEmpty()) {
+        map.put(language, value);
+        return;
+      }
     }
   }
 
