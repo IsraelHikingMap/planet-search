@@ -3,9 +3,9 @@ package il.org.osm.israelhiking;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -15,6 +15,7 @@ import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.carrotsearch.hppc.LongArrayList;
 import com.carrotsearch.hppc.LongLongHashMap;
 import com.onthegomap.planetiler.reader.WithTags;
 import com.onthegomap.planetiler.reader.osm.OsmElement;
@@ -74,17 +75,8 @@ final class StreetIndex {
   /** How long the second read may take before the build gives up on it. */
   private static final long RESCAN_TIMEOUT_HOURS = 6;
 
-  /**
-   * A named street scoped to the settlement that holds it, both as 64-bit
-   * hashes: at tens of millions of streets, holding the two strings instead is
-   * gigabytes.
-   */
-  private record StreetKey(long name, long scope) {
-  }
-
-  /** The way that represents a street: the smallest id seen, and its point. */
-  private record StreetWinner(long wayId, long coordinate) {
-  }
+  /** How many independently locked parts the winning ways are held in. */
+  private static final int STRIPE_BITS = 6;
 
   /** Whether a highway tag value is a routable street this helper merges. */
   static boolean isStreetHighway(String highway) {
@@ -96,7 +88,16 @@ final class StreetIndex {
     return isStreetHighway(feature.getString("highway")) && feature.hasTag("name");
   }
 
-  private final ConcurrentHashMap<StreetKey, StreetWinner> winners = new ConcurrentHashMap<>();
+  private final WinnerStripe[] winners = new WinnerStripe[1 << STRIPE_BITS];
+
+  /**
+   * The ways that represent the streets in one part of the key space: the
+   * smallest way id seen for each street key, and that way's point.
+   */
+  private static final class WinnerStripe {
+    final LongLongHashMap wayIds = new LongLongHashMap();
+    final LongLongHashMap coordinates = new LongLongHashMap();
+  }
 
   /**
    * Segments seen, to report against the number of streets kept — the gap is
@@ -127,6 +128,9 @@ final class StreetIndex {
     this.osmPath = osmPath;
     this.threads = threads;
     this.documents = documents;
+    for (int i = 0; i < winners.length; i++) {
+      winners[i] = new WinnerStripe();
+    }
   }
 
   /**
@@ -134,17 +138,47 @@ final class StreetIndex {
    * id per street. Nothing but that id and the point is kept: the document is
    * built later, in {@link #flush}.
    *
+   * A street is the hash of its name and of its scope, folded into one long and
+   * held in primitive maps, locked by part of the key space: at north-america's
+   * 7.4 million streets, a concurrent map of key and winner records took three
+   * times the memory, and two streets sharing a key is about as unlikely as two
+   * names sharing a hash already was.
+   *
    * @param containerName the name of the settlement the segment falls in, or
    *                      null when it falls in none — then the point's grid
    *                      cell scopes the name instead
    */
   void add(long wayId, String name, String containerName, double lng, double lat) {
     segments.increment();
-    var key = new StreetKey(hash(name), containerName != null ? hash(containerName) : gridCell(lng, lat));
+    long key = streetKey(hash(name), containerName != null ? hash(containerName) : gridCell(lng, lat));
     long coordinate = packCoordinate(lng, lat);
-    winners.compute(key, (k, current) -> current == null || wayId < current.wayId()
-        ? new StreetWinner(wayId, coordinate)
-        : current);
+    var stripe = winners[(int) (key >>> (Long.SIZE - STRIPE_BITS))];
+    synchronized (stripe) {
+      int slot = stripe.wayIds.indexOf(key);
+      if (!stripe.wayIds.indexExists(slot)) {
+        stripe.wayIds.indexInsert(slot, key, wayId);
+        stripe.coordinates.put(key, coordinate);
+      } else if (wayId < stripe.wayIds.indexGet(slot)) {
+        stripe.wayIds.indexReplace(slot, wayId);
+        stripe.coordinates.put(key, coordinate);
+      }
+    }
+  }
+
+  /** One well-mixed long for a street's name hash and scope. */
+  private static long streetKey(long name, long scope) {
+    long key = name * 0x9E3779B97F4A7C15L + scope;
+    key = (key ^ (key >>> 33)) * 0xff51afd7ed558ccdL;
+    key = (key ^ (key >>> 33)) * 0xc4ceb9fe1a85ec53L;
+    return key ^ (key >>> 33);
+  }
+
+  private int heldStreets() {
+    int held = 0;
+    for (var stripe : winners) {
+      held += stripe.wayIds.size();
+    }
+    return held;
   }
 
   /**
@@ -154,17 +188,20 @@ final class StreetIndex {
    * known.
    */
   void flush() throws IOException {
-    int held = winners.size();
+    int held = heldStreets();
     LOGGER.info("Street index: {} street segments merged into {} streets held in memory (heap used ~{} MB)",
         segments.sum(), held, usedHeapMegabytes());
     if (held == 0) {
       return;
     }
     var coordinateByWayId = new LongLongHashMap(held);
-    for (StreetWinner winner : winners.values()) {
-      coordinateByWayId.put(winner.wayId(), winner.coordinate());
+    for (int i = 0; i < winners.length; i++) {
+      var stripe = winners[i];
+      for (var entry : stripe.wayIds) {
+        coordinateByWayId.put(entry.value, stripe.coordinates.get(entry.key));
+      }
+      winners[i] = new WinnerStripe();
     }
-    winners.clear();
 
     if (!Files.exists(osmPath)) {
       LOGGER.error("Street index: {} is no longer there, so {} streets cannot be built and go unindexed",
@@ -238,7 +275,13 @@ final class StreetIndex {
 
   /** The way ids that represent the merged streets, smallest first. */
   long[] winningWayIds() {
-    return winners.values().stream().mapToLong(StreetWinner::wayId).sorted().toArray();
+    var wayIds = new LongArrayList(heldStreets());
+    for (var stripe : winners) {
+      wayIds.addAll(stripe.wayIds.values());
+    }
+    long[] result = wayIds.toArray();
+    Arrays.sort(result);
+    return result;
   }
 
   /**
