@@ -1,4 +1,4 @@
-FROM maven:3.9-eclipse-temurin-21 AS build
+FROM maven:3.9-eclipse-temurin-25 AS build
 
 ARG VERSION=1.0-dev
 
@@ -8,7 +8,7 @@ COPY . .
 
 RUN mvn clean package dependency:copy-dependencies -Dbuild.version=$VERSION
 
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:25-jre-alpine
 
 ARG VERSION=1.0-dev
 

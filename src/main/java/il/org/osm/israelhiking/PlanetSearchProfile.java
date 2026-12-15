@@ -376,7 +376,7 @@ public class PlanetSearchProfile implements Profile {
         var pointDocument = this.context.documentFactory().buildMtbDocument(minIdFeature,
             lngLatPoint.getX(), lngLatPoint.getY(), mergedFeature.length);
         var docId = "OSM_way_" + mergedFeature.minId;
-        var tileId = minIdFeature.vectorTileFeatureId(config.featureSourceIdMultiplier());
+        var tileId = minIdFeature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false);
         insertPointToElasticsearch(pointDocument, docId);
         // This was the last way with the same mtb:name, so we can merge the lines and
         // add the feature
@@ -448,7 +448,7 @@ public class PlanetSearchProfile implements Profile {
 
         var tileFeature = features.geometry(POINTS_LAYER_NAME, point)
             // Override the feature id with the minimal id of the group
-            .setId(minIdFeature.vectorTileFeatureId(config.featureSourceIdMultiplier()));
+            .setId(minIdFeature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false));
         setFeaturePropertiesFromPointDocument(tileFeature, pointDocument);
       }
       return true;
@@ -517,7 +517,7 @@ public class PlanetSearchProfile implements Profile {
         // different icon, so adding it to the list of points.
         var tileFeature = features.geometry(POINTS_LAYER_NAME, point)
             // Override the feature id with the minimal id of the group
-            .setId(minIdFeature.vectorTileFeatureId(config.featureSourceIdMultiplier()));
+            .setId(minIdFeature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false));
         setFeaturePropertiesFromPointDocument(tileFeature, pointDocument);
       }
 
@@ -604,7 +604,7 @@ public class PlanetSearchProfile implements Profile {
     insertPointToElasticsearch(pointDocument, sourceFeatureToDocumentId(feature));
 
     var tileFeature = features.geometry(POINTS_LAYER_NAME, point)
-        .setId(feature.vectorTileFeatureId(config.featureSourceIdMultiplier()));
+        .setId(feature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false));
     setFeaturePropertiesFromPointDocument(tileFeature, pointDocument);
     return true;
   }
@@ -619,7 +619,7 @@ public class PlanetSearchProfile implements Profile {
       return false;
     }
 
-    var tileId = feature.vectorTileFeatureId(config.featureSourceIdMultiplier());
+    var tileId = feature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false);
     var docId = sourceFeatureToDocumentId(feature);
     var point = feature.canBePolygon() ? (Point) feature.centroidIfConvex()
         : GeoUtils.point(feature.worldGeometry().getCoordinate());
@@ -958,7 +958,7 @@ public class PlanetSearchProfile implements Profile {
   }
 
   private String sourceFeatureToDocumentId(SourceFeature feature) {
-    var tileId = feature.vectorTileFeatureId(config.featureSourceIdMultiplier());
+    var tileId = feature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false);
     return "OSM_" + (String.valueOf(tileId).endsWith("1")
         ? "node_"
         : String.valueOf(tileId).endsWith("2")
