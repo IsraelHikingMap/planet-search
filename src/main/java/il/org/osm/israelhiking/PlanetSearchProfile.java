@@ -633,11 +633,6 @@ public class PlanetSearchProfile implements Profile {
       return false;
     }
 
-    var tileId = feature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false);
-    var docId = sourceFeatureToDocumentId(feature);
-    var point = feature.canBePolygon() ? (Point) feature.centroidIfConvex()
-        : GeoUtils.point(WayStart.of(feature));
-
     var category = OsmFeatureClassifier.classify(feature);
     if (category.icon == "icon-search") {
       return false;
@@ -646,6 +641,11 @@ public class PlanetSearchProfile implements Profile {
     if (feature.getString("place") != null && !feature.isPoint()) {
       return true;
     }
+
+    var tileId = feature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false);
+    var docId = sourceFeatureToDocumentId(feature);
+    var point = feature.canBePolygon() ? (Point) feature.centroidIfConvex()
+        : GeoUtils.point(WayStart.of(feature));
 
     var lngLatPoint = GeoUtils.worldToLatLonCoords(point).getCoordinate();
     var pointDocument = this.context.documentFactory().buildPointOfInterestDocument(feature,
