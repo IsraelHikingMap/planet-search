@@ -10,6 +10,8 @@ final class OsmNumberParser {
 
   private static final Pattern FIRST_NUMBER = Pattern.compile("-?\\d[\\d ,']*(?:\\.\\d+)?");
   private static final Pattern POPULATION_DIGITS = Pattern.compile("-?\\d[\\d ,.']*");
+  private static final Pattern POPULATION_SEPARATORS = Pattern.compile("[ ,.']");
+  private static final Pattern ELEVATION_SEPARATORS = Pattern.compile("[ ,']");
   private static final double FEET_TO_METERS = 0.3048;
 
   private OsmNumberParser() {}
@@ -23,7 +25,7 @@ final class OsmNumberParser {
       return OptionalInt.empty();
     }
     try {
-      long value = Long.parseLong(matcher.group().replaceAll("[ ,.']", ""));
+      long value = Long.parseLong(POPULATION_SEPARATORS.matcher(matcher.group()).replaceAll(""));
       if (value <= 0) {
         return OptionalInt.empty();
       }
@@ -55,7 +57,7 @@ final class OsmNumberParser {
       return Double.NaN;
     }
     try {
-      return Double.parseDouble(matcher.group().replaceAll("[ ,']", ""));
+      return Double.parseDouble(ELEVATION_SEPARATORS.matcher(matcher.group()).replaceAll(""));
     } catch (NumberFormatException e) {
       return Double.NaN;
     }
