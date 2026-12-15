@@ -692,6 +692,13 @@ public class PlanetSearchProfile implements Profile {
             .document(pointDocument))));
   }
 
+  /**
+   * Indexes the feature's outline as a container. Everything read from the
+   * feature is read here, on the thread that has it, while the outline is
+   * simplified and indexed in the background by
+   * {@link BulkIndexer#addWhenBuilt}, as simplifying a country's boundary takes
+   * longer than the rest of its relations together.
+   */
   private void insertBboxToElasticsearch(SourceFeature feature, String[] supportedLanguages) {
     var documentId = sourceFeatureToDocumentId(feature);
     Geometry polygon;
@@ -703,9 +710,8 @@ public class PlanetSearchProfile implements Profile {
     if (polygon == null) {
       return;
     }
-    Geometry simplified = simplifyContainer(polygon);
+    var bbox = new BBoxDocument();
     try {
-      var bbox = new BBoxDocument();
       bbox.area = feature.areaMeters();
       bbox.adminLevel = feature.hasTag("admin_level") ? (int) feature.getLong("admin_level") : 0;
       bbox.wikidata = feature.getString("wikidata");
@@ -713,22 +719,26 @@ public class PlanetSearchProfile implements Profile {
       bbox.id = feature.id();
       var lngLatCenterPoint = GeoUtils.worldToLatLonCoords(feature.centroid()).getCoordinate();
       bbox.center = new double[] { lngLatCenterPoint.getX(), lngLatCenterPoint.getY() };
-      bbox.setBBox(simplified);
       for (String lang : supportedLanguages) {
         PointDocumentFactory.CoalesceIntoMap(bbox.name, lang, feature.getString(OsmNames.nameKey(lang)));
       }
       if (feature.hasTag("name")) {
         PointDocumentFactory.CoalesceIntoMap(bbox.name, "default", feature.getString("name"));
       }
-      this.context.bulkListener().add(BulkOperation.of(op -> op
-          .index(idx -> idx
-              .index(this.context.bboxIndexTarget())
-              .id(documentId)
-              .document(bbox))));
     } catch (Exception e) {
       this.context.bulkListener().recordFailure(this.context.bboxIndexTarget());
       LOGGER.warn("Failed to index the bounding box of {}: {}", documentId, e.getMessage());
+      return;
     }
+    var index = this.context.bboxIndexTarget();
+    this.context.bulkListener().addWhenBuilt(index, "the bounding box of " + documentId, () -> {
+      bbox.setBBox(simplifyContainer(polygon));
+      return BulkOperation.of(op -> op
+          .index(idx -> idx
+              .index(index)
+              .id(documentId)
+              .document(bbox)));
+    });
   }
 
   /**

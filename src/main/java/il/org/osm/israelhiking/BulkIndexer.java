@@ -9,11 +9,14 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -49,10 +52,13 @@ final class BulkIndexer implements BulkListener<Void>, AutoCloseable {
 
   static final int RETRY_POOL_SIZE = 4;
   static final long DRAIN_TIMEOUT_MILLIS = 30 * 60 * 1_000L;
+  static final int BUILDER_POOL_SIZE = 2;
+  static final int BUILDER_QUEUE_SIZE = 64;
 
   private final ElasticsearchClient esClient;
   private final Map<String, IndexingStats> statsByIndex = new ConcurrentHashMap<>();
   private final ExecutorService retryExecutor;
+  private final ThreadPoolExecutor builderExecutor;
   private final AtomicBoolean drained = new AtomicBoolean(false);
   private final AtomicBoolean ingesterClosed = new AtomicBoolean(false);
   private final BulkIngester<Void> bulkIngester;
@@ -64,6 +70,12 @@ final class BulkIndexer implements BulkListener<Void>, AutoCloseable {
       t.setDaemon(true);
       return t;
     });
+    this.builderExecutor = new ThreadPoolExecutor(BUILDER_POOL_SIZE, BUILDER_POOL_SIZE, 0L, TimeUnit.MILLISECONDS,
+        new ArrayBlockingQueue<>(BUILDER_QUEUE_SIZE), r -> {
+          Thread t = new Thread(r, "es-doc-builder");
+          t.setDaemon(true);
+          return t;
+        }, new ThreadPoolExecutor.CallerRunsPolicy());
     this.bulkIngester = BulkIngester.of(b -> b
         .client(esClient)
         .maxOperations(5_000)
@@ -79,6 +91,27 @@ final class BulkIndexer implements BulkListener<Void>, AutoCloseable {
   void add(BulkOperation operation) {
     statsFor(bulkOperationIndex(operation)).emitted.increment();
     bulkIngester.add(operation);
+  }
+
+  /**
+   * Builds a document on a background thread and adds it, for a document slow
+   * enough to build that it would hold up the thread that found it: a country's
+   * boundary takes over a minute to simplify, and coming last among the
+   * relations it would leave a whole pass waiting on one thread. When the
+   * builders are behind, the caller builds the document itself, so documents
+   * waiting to be built stay few. A document that fails to build is charged to
+   * {@code index} as dropped. {@link #close} waits for every document to be
+   * built before it drains the ingester.
+   */
+  void addWhenBuilt(String index, String description, Callable<BulkOperation> build) {
+    builderExecutor.execute(() -> {
+      try {
+        add(build.call());
+      } catch (Exception e) {
+        recordFailure(index);
+        LOGGER.warn("Failed to build {}: {}", description, e.getMessage());
+      }
+    });
   }
 
   /** Charge one dropped document to its index. */
@@ -157,6 +190,7 @@ final class BulkIndexer implements BulkListener<Void>, AutoCloseable {
   public void close() {
     boolean firstClose = ingesterClosed.compareAndSet(false, true);
     if (firstClose) {
+      awaitBuilders();
       try {
         bulkIngester.close();
       } catch (Exception e) {
@@ -182,6 +216,19 @@ final class BulkIndexer implements BulkListener<Void>, AutoCloseable {
     }
   }
 
+
+  private void awaitBuilders() {
+    builderExecutor.shutdown();
+    try {
+      if (!builderExecutor.awaitTermination(DRAIN_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+        LOGGER.error("Documents still being built after {} ms; closing without them.", DRAIN_TIMEOUT_MILLIS);
+        builderExecutor.shutdownNow();
+      }
+    } catch (InterruptedException ie) {
+      Thread.currentThread().interrupt();
+      builderExecutor.shutdownNow();
+    }
+  }
 
   void awaitRetries() {
     if (!drained.compareAndSet(false, true)) {
