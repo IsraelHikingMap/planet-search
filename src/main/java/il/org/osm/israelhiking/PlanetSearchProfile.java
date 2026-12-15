@@ -297,6 +297,20 @@ public class PlanetSearchProfile implements Profile {
    * relation has no trail head. Its length is added when the tile is written,
    * see {@link #postProcessLayerFeatures}.
    */
+  /**
+   * Returns the feature with its geometry already built, for a feature kept to
+   * be merged or measured later, possibly by another thread.
+   *
+   * A way builds its geometry on first use, from the node location reader of
+   * the thread that read it, and Planetiler's compact node map gives each
+   * thread a reader with its own unsynchronized cache of decoded blocks: built
+   * from another thread, the geometry can come out with the wrong points.
+   */
+  private static SourceFeature withGeometry(SourceFeature feature) throws GeometryException {
+    feature.worldGeometry();
+    return feature;
+  }
+
   private void processOsmRelationFeature(SourceFeature feature, FeatureCollector features) throws GeometryException {
     for (var routeInfo : feature.relationInfo(RelationInfo.class, true)) {
       RelationInfo relation = routeInfo.relation();
@@ -309,10 +323,10 @@ public class PlanetSearchProfile implements Profile {
       synchronized (relation) {
         dropUntrackedRelationMembers(relation);
         if (relation.firstMemberId == feature.id()) {
-          relation.firstMemberFeature = feature;
+          relation.firstMemberFeature = withGeometry(feature);
         }
         if (relation.secondMemberId == feature.id()) {
-          relation.secondMemberFeature = feature;
+          relation.secondMemberFeature = withGeometry(feature);
         }
         if (relation.waysMemberIds.remove(feature.id())) {
           relation.length += feature.lengthMeters();
@@ -360,7 +374,7 @@ public class PlanetSearchProfile implements Profile {
     synchronized (single) {
       single.ids.remove(feature.id());
       if (feature.canBeLine()) {
-        single.features.add(feature);
+        single.features.add(withGeometry(feature));
       }
 
       if (!single.ids.isEmpty()) {
@@ -427,7 +441,7 @@ public class PlanetSearchProfile implements Profile {
 
       waterway.ids.remove(feature.id());
       if (feature.canBeLine()) {
-        waterway.features.add(feature);
+        waterway.features.add(withGeometry(feature));
       }
       if (!waterway.ids.isEmpty()) {
         return true;
@@ -493,7 +507,7 @@ public class PlanetSearchProfile implements Profile {
 
       highway.ids.remove(feature.id());
       if (feature.canBeLine()) {
-        highway.features.add(feature);
+        highway.features.add(withGeometry(feature));
       }
 
       if (!highway.ids.isEmpty()) {
