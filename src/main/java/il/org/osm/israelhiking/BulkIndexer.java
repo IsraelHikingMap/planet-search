@@ -68,7 +68,7 @@ final class BulkIndexer implements BulkListener<Void>, AutoCloseable {
         .client(esClient)
         .maxOperations(5_000)
         .maxSize(5 * 1024 * 1024)
-        .maxConcurrentRequests(4)
+        .maxConcurrentRequests(8)
         .backoffPolicy(BackoffPolicy.noBackoff())
         .listener(this));
   }
@@ -181,7 +181,6 @@ final class BulkIndexer implements BulkListener<Void>, AutoCloseable {
       }
     }
   }
-
 
   void awaitRetries() {
     if (!drained.compareAndSet(false, true)) {

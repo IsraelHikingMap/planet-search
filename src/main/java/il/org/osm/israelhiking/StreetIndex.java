@@ -3,9 +3,12 @@ package il.org.osm.israelhiking;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
@@ -16,6 +19,7 @@ import org.slf4j.LoggerFactory;
 
 import com.carrotsearch.hppc.LongLongHashMap;
 import com.onthegomap.planetiler.reader.WithTags;
+import com.onthegomap.planetiler.reader.osm.OsmBlockSource;
 import com.onthegomap.planetiler.reader.osm.OsmElement;
 import com.onthegomap.planetiler.reader.osm.OsmInputFile;
 
@@ -175,18 +179,26 @@ final class StreetIndex {
   }
 
   /**
-   * Reads the OSM input and builds a document for every way that represents a
+   * Reads the blocks of the OSM input that can hold ways, see
+   * {@link #wayBlocks}, and builds a document for every way that represents a
    * street. Blocks are decoded on a bounded pool — the queue is small on
    * purpose, so a slow consumer stalls the reader rather than letting undecoded
    * blocks pile up in memory, which is the thing this whole class is avoiding.
+   * The reader waits for room in the queue rather than decoding a block itself:
+   * while it decoded, the workers emptied the queue and stood idle, and 3M
+   * north-america streets took 134 s instead of 98.
    */
   private void rescan(LongLongHashMap coordinateByWayId) throws IOException {
     long startTime = System.currentTimeMillis();
     var emitted = new LongAdder();
     var executor = new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS,
-        new ArrayBlockingQueue<>(threads * 2), new ThreadPoolExecutor.CallerRunsPolicy());
-    try (var blocks = new OsmInputFile(osmPath).get()) {
-      blocks.forEachBlock(block -> executor.execute(() -> {
+        new ArrayBlockingQueue<>(threads * 2), StreetIndex::waitForRoom);
+    var input = new OsmInputFile(osmPath, true);
+    boolean sorted = input.getHeader().optionalFeaturesList().contains("Sort.Type_then_ID");
+    try (var source = input.get()) {
+      var blocks = wayBlocks(source, sorted);
+      LOGGER.info("Street index: reading {} blocks of {} that can hold ways", blocks.size(), osmPath);
+      blocks.forEach(block -> executor.execute(() -> {
         for (OsmElement element : block.decodeElements()) {
           if (!(element instanceof OsmElement.Way way) || !coordinateByWayId.containsKey(way.id())) {
             continue;
@@ -214,6 +226,63 @@ final class StreetIndex {
     }
     LOGGER.info("Street index: built {} street documents from {} in {}ms (heap used ~{} MB)",
         emitted.sum(), osmPath, System.currentTimeMillis() - startTime, usedHeapMegabytes());
+  }
+
+  /**
+   * The blocks of the input that can hold ways, in file order, not yet decoded.
+   *
+   * A file sorted by type and id, as its header says published extracts and the
+   * planet are, has its nodes first, then its ways, then its relations: the ways
+   * lie between the last block that starts with a node and the first that
+   * starts with a relation, which a binary search finds by decoding a few dozen
+   * blocks. The nodes, most of the file and most of the cost of decoding it, are
+   * then never decoded. An unsorted file gives all its blocks.
+   */
+  static List<OsmBlockSource.Block> wayBlocks(OsmBlockSource source, boolean sorted) {
+    List<OsmBlockSource.Block> blocks = new ArrayList<>();
+    source.forEachBlock(blocks::add);
+    if (!sorted) {
+      return blocks;
+    }
+    int firstNotNode = firstBlockStartingWith(blocks, 1);
+    return blocks.subList(Math.max(0, firstNotNode - 1), firstBlockStartingWith(blocks, 2));
+  }
+
+  /**
+   * The first block whose first element is of {@code kind} or a later one (0
+   * node, 1 way, 2 relation), or the number of blocks when none is.
+   */
+  private static int firstBlockStartingWith(List<OsmBlockSource.Block> blocks, int kind) {
+    int low = 0;
+    int high = blocks.size();
+    while (low < high) {
+      int middle = (low + high) >>> 1;
+      var elements = blocks.get(middle).decodeElements().iterator();
+      int found = !elements.hasNext() ? 0 : switch (elements.next()) {
+        case OsmElement.Node node -> 0;
+        case OsmElement.Way way -> 1;
+        default -> 2;
+      };
+      if (found >= kind) {
+        high = middle;
+      } else {
+        low = middle + 1;
+      }
+    }
+    return low;
+  }
+
+  /** Queues a block for the workers, waiting while the queue is full. */
+  private static void waitForRoom(Runnable task, ThreadPoolExecutor executor) {
+    if (executor.isShutdown()) {
+      throw new RejectedExecutionException("The street reader was shut down");
+    }
+    try {
+      executor.getQueue().put(task);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new RejectedExecutionException("Interrupted while queueing a block of streets", e);
+    }
   }
 
   /** The way ids that represent the merged streets, smallest first. */

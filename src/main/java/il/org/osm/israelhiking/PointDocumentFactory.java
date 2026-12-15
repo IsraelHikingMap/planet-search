@@ -1,7 +1,6 @@
 package il.org.osm.israelhiking;
 
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -97,16 +96,40 @@ final class PointDocumentFactory {
   /**
    * The element's image: its image tag, or, when it only has numbered ones
    * (image1, image2, ...), the lowest numbered of them.
+   *
+   * It runs on every feature the profile considers, most of which have no image
+   * tag at all, so a tag is checked for the {@code image} prefix and then for
+   * one to nine digits by hand, rather than by a regular expression compiled
+   * anew for each tag.
    */
   static String getImageUrl(WithTags feature) {
     if (feature.hasTag("image")) {
       return feature.getString("image");
     }
-    return feature.tags().entrySet().stream()
-        .filter(tag -> tag.getKey().matches("image\\d{1,9}") && tag.getValue() != null)
-        .min(Comparator.comparingInt(tag -> Integer.parseInt(tag.getKey().substring("image".length()))))
-        .map(tag -> tag.getValue().toString())
-        .orElse(null);
+    String image = null;
+    int lowest = Integer.MAX_VALUE;
+    for (var tag : feature.tags().entrySet()) {
+      int number = imageNumber(tag.getKey());
+      if (number >= 0 && number < lowest && tag.getValue() != null) {
+        lowest = number;
+        image = tag.getValue().toString();
+      }
+    }
+    return image;
+  }
+
+  /** The number of a numbered image tag such as {@code image3}, or -1 for any other key. */
+  private static int imageNumber(String key) {
+    int digits = key.length() - "image".length();
+    if (digits < 1 || digits > 9 || !key.startsWith("image")) {
+      return -1;
+    }
+    for (int i = "image".length(); i < key.length(); i++) {
+      if (key.charAt(i) < '0' || key.charAt(i) > '9') {
+        return -1;
+      }
+    }
+    return Integer.parseInt(key, "image".length(), key.length(), 10);
   }
 
   private void setProminence(PointDocument pointDocument, WithTags feature,
