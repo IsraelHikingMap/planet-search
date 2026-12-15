@@ -12,8 +12,6 @@ import java.util.Set;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.onthegomap.planetiler.geo.GeoUtils;
 
-import org.locationtech.jts.algorithm.locate.IndexedPointInAreaLocator;
-
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Envelope;
 import org.locationtech.jts.geom.Geometry;
@@ -31,9 +29,9 @@ import co.elastic.clients.elasticsearch.ElasticsearchClient;
  * An in-memory spatial index of container polygons, queried point-by-point to
  * find the places that enclose each POI. Built once (single-threaded) and then
  * queried concurrently from the Planetiler worker threads — {@link STRtree}
- * queries and {@link IndexedPointInAreaLocator#locate} are both thread-safe
- * once the tree has been built. Each container's locator is built here rather
- * than through a {@code PreparedGeometry}, which gives the same answers but
+ * queries and {@link EdgeBands#locate} are both thread-safe once the tree has
+ * been built. Each container is tested through its own {@link EdgeBands}
+ * rather than a {@code PreparedGeometry}, which gives the same answers but
  * takes a lock on every test, and every point is tested against the same few
  * country and state polygons from all threads at once.
  *
@@ -73,7 +71,7 @@ final class ContainerIndex {
    * park. Carries only what point enrichment needs: the localized names, the
    * admin level (2 == country, 0 when the container is not an admin boundary),
    * the area in m² (used to pick the tightest container), and a simplified
-   * polygon for the containment test.
+   * polygon for the containment test, null once it has been indexed.
    */
   static final class ContainerRecord {
 
@@ -122,6 +120,11 @@ final class ContainerIndex {
       this.centerLat = centerLat;
     }
 
+    /** The same container without its polygon, once the polygon has been indexed. */
+    ContainerRecord withoutGeometry() {
+      return new ContainerRecord(names, adminLevel, area, null, wikidata, rank, id, centerLng, centerLat);
+    }
+
     boolean isCountry() {
       return adminLevel == COUNTRY_ADMIN_LEVEL;
     }
@@ -156,21 +159,19 @@ final class ContainerIndex {
   }
 
   /**
-   * A container with the locator for its polygon, whose edge index is built
-   * before the entry is shared, so tests from many threads never wait on its
-   * lazy construction.
+   * A container with the edges of its polygon, which is all of the polygon a
+   * test reads: the record kept is a copy without the geometry, so the
+   * polygon's own points are not held twice.
    */
-  private record Entry(ContainerRecord record, IndexedPointInAreaLocator locator) {
+  private record Entry(ContainerRecord record, EdgeBands edges) {
 
     static Entry of(ContainerRecord record) {
-      var locator = new IndexedPointInAreaLocator(record.geometry);
-      locator.locate(record.geometry.getCoordinate());
-      return new Entry(record, locator);
+      return new Entry(record.withoutGeometry(), new EdgeBands(record.geometry));
     }
 
     /** Whether the point is inside the container and not on its boundary. */
     boolean contains(Coordinate point) {
-      return locator.locate(point) == Location.INTERIOR;
+      return edges.locate(point) == Location.INTERIOR;
     }
   }
 
