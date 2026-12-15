@@ -698,7 +698,7 @@ public class PlanetSearchProfile implements Profile {
       bbox.center = new double[] { lngLatCenterPoint.getX(), lngLatCenterPoint.getY() };
       bbox.setBBox(simplified);
       for (String lang : supportedLanguages) {
-        PointDocumentFactory.CoalesceIntoMap(bbox.name, lang, feature.getString("name:" + lang));
+        PointDocumentFactory.CoalesceIntoMap(bbox.name, lang, feature.getString(OsmNames.nameKey(lang)));
       }
       if (feature.hasTag("name")) {
         PointDocumentFactory.CoalesceIntoMap(bbox.name, "default", feature.getString("name"));
@@ -879,8 +879,8 @@ public class PlanetSearchProfile implements Profile {
         .setZoomRange(7, 14)
         .setBufferPixels(0);
     for (String lang : this.context.supportedLanguages()) {
-      tileFeature.setAttr("name:" + lang, pointDocument.name.get(lang));
-      tileFeature.setAttr("description:" + lang, pointDocument.description.get(lang));
+      tileFeature.setAttr(OsmNames.nameKey(lang), pointDocument.name.get(lang));
+      tileFeature.setAttr(OsmNames.localizedKey("description", lang), pointDocument.description.get(lang));
     }
     if (pointDocument.name.containsKey("default")) {
       tileFeature.setAttr("name", pointDocument.name.get("default"));

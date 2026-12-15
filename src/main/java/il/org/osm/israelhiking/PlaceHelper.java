@@ -233,8 +233,8 @@ final class PlaceHelper {
       names.add(feature.getString("name"));
     }
     for (String language : languages) {
-      if (feature.hasTag("name:" + language)) {
-        names.add(feature.getString("name:" + language));
+      if (feature.hasTag(OsmNames.nameKey(language))) {
+        names.add(feature.getString(OsmNames.nameKey(language)));
       }
     }
     return names;

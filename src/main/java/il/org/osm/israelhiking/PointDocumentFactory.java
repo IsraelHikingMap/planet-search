@@ -71,8 +71,8 @@ final class PointDocumentFactory {
   private void convertTagsToDocument(PointDocument pointDocument, WithTags feature,
       OsmFeatureClassifier.Category category) {
     for (String language : this.supportedLanguages) {
-      CoalesceIntoMap(pointDocument.name, language, feature.getString("name:" + language));
-      CoalesceIntoMap(pointDocument.description, language, feature.getString("description:" + language));
+      CoalesceIntoMap(pointDocument.name, language, feature.getString(OsmNames.nameKey(language)));
+      CoalesceIntoMap(pointDocument.description, language, feature.getString(OsmNames.localizedKey("description", language)));
       AddAlternativeNames(pointDocument, feature, language);
     }
     if (feature.hasTag("name")) {

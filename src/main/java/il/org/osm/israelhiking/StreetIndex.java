@@ -17,7 +17,6 @@ import org.slf4j.LoggerFactory;
 import com.carrotsearch.hppc.LongLongHashMap;
 import com.onthegomap.planetiler.reader.WithTags;
 import com.onthegomap.planetiler.reader.osm.OsmElement;
-import com.onthegomap.planetiler.reader.osm.OsmInputFile;
 
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperation;
 
@@ -175,7 +174,8 @@ final class StreetIndex {
   }
 
   /**
-   * Reads the OSM input and builds a document for every way that represents a
+   * Reads the blocks of the OSM input that can hold ways, see
+   * {@link OsmWayBlocks}, and builds a document for every way that represents a
    * street. Blocks are decoded on a bounded pool — the queue is small on
    * purpose, so a slow consumer stalls the reader rather than letting undecoded
    * blocks pile up in memory, which is the thing this whole class is avoiding.
@@ -185,9 +185,12 @@ final class StreetIndex {
     var emitted = new LongAdder();
     var executor = new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS,
         new ArrayBlockingQueue<>(threads * 2), new ThreadPoolExecutor.CallerRunsPolicy());
-    try (var blocks = new OsmInputFile(osmPath).get()) {
+    try {
+      var blocks = OsmWayBlocks.of(osmPath);
+      LOGGER.info("Street index: reading the {} of {} blocks of {} that can hold ways",
+          blocks.blockCount(), blocks.totalBlockCount(), osmPath);
       blocks.forEachBlock(block -> executor.execute(() -> {
-        for (OsmElement element : block.decodeElements()) {
+        for (OsmElement element : block.get()) {
           if (!(element instanceof OsmElement.Way way) || !coordinateByWayId.containsKey(way.id())) {
             continue;
           }
