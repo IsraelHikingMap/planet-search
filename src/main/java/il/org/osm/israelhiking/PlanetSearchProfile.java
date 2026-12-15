@@ -265,7 +265,7 @@ public class PlanetSearchProfile implements Profile {
    */
   private void processExternalFeautre(SourceFeature feature, FeatureCollector features) throws GeometryException {
     var point = feature.canBePolygon() ? (Point) feature.centroidIfConvex()
-        : GeoUtils.point(feature.worldGeometry().getCoordinate());
+        : GeoUtils.point(WayStart.of(feature));
     var lngLatPoint = GeoUtils.worldToLatLonCoords(point).getCoordinate();
     var pointDocument = this.context.documentFactory().buildExternalDocument(feature,
         lngLatPoint.getX(), lngLatPoint.getY());
@@ -541,7 +541,7 @@ public class PlanetSearchProfile implements Profile {
     if (!StreetIndex.isStreet(feature) || !feature.canBeLine()) {
       return false;
     }
-    var startPoint = feature.line().getCoordinate();
+    var startPoint = WayStart.of(feature);
     double lng = GeoUtils.getWorldLon(startPoint.getX());
     double lat = GeoUtils.getWorldLat(startPoint.getY());
     this.context.streetIndex().add(feature.id(), feature.getString("name"),
@@ -585,7 +585,7 @@ public class PlanetSearchProfile implements Profile {
       point = GeoUtils.point(anchor[0], anchor[1]);
     } else {
       point = feature.canBePolygon() ? (Point) feature.centroidIfConvex()
-          : GeoUtils.point(feature.worldGeometry().getCoordinate());
+          : GeoUtils.point(WayStart.of(feature));
     }
     var lngLatPoint = GeoUtils.worldToLatLonCoords(point).getCoordinate();
     var isCoveredByBetterPlace = this.context.containerIndex().coveredByBetterPlace(
@@ -622,7 +622,7 @@ public class PlanetSearchProfile implements Profile {
     var tileId = feature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false);
     var docId = sourceFeatureToDocumentId(feature);
     var point = feature.canBePolygon() ? (Point) feature.centroidIfConvex()
-        : GeoUtils.point(feature.worldGeometry().getCoordinate());
+        : GeoUtils.point(WayStart.of(feature));
 
     var category = OsmFeatureClassifier.classify(feature);
     if (category.icon == "icon-search") {
@@ -660,7 +660,7 @@ public class PlanetSearchProfile implements Profile {
     }
     var docId = sourceFeatureToDocumentId(feature);
     var point = feature.canBePolygon() ? (Point) feature.centroidIfConvex()
-        : GeoUtils.point(feature.worldGeometry().getCoordinate());
+        : GeoUtils.point(WayStart.of(feature));
     var lngLatPoint = GeoUtils.worldToLatLonCoords(point).getCoordinate();
     var pointDocument = this.context.documentFactory().buildNonIconDocument(feature,
         lngLatPoint.getX(), lngLatPoint.getY(), category);
