@@ -12,17 +12,39 @@ import org.locationtech.jts.operation.linemerge.LineMerger;
 
 import com.onthegomap.planetiler.geo.GeometryException;
 import com.onthegomap.planetiler.reader.SourceFeature;
+import com.onthegomap.planetiler.reader.WithTags;
+
+/**
+ * What a merge needs of one way, kept instead of the way's feature: the feature
+ * also holds the way's node ids, which a named trail that spans a continent
+ * keeps in memory until the last way of its name comes past.
+ *
+ * @param tileId the way's own vector tile feature id
+ */
+record KeptWay(long id, long tileId, Geometry worldGeometry, double lengthMeters, WithTags tags) {
+
+  /**
+   * Takes what a merge needs from a way, building its geometry here, on the
+   * thread that read the way: a way builds its geometry from that thread's node
+   * location reader, whose cache of decoded blocks is not shared, so built from
+   * another thread its geometry can come out with the wrong points.
+   */
+  static KeptWay of(SourceFeature feature, long tileId) throws GeometryException {
+    return new KeptWay(feature.id(), tileId, feature.worldGeometry(), feature.lengthMeters(),
+        WithTags.from(feature.tags()));
+  }
+}
 
 class MergedFeature {
   Long minId;
-  SourceFeature representingFeature;
+  KeptWay representingFeature;
   Geometry geometry;
   double length;
 }
 
 class MinWayIdFinder {
   List<Long> ids = new CopyOnWriteArrayList<Long>();
-  List<SourceFeature> features = new CopyOnWriteArrayList<SourceFeature>();
+  List<KeptWay> features = new CopyOnWriteArrayList<KeptWay>();
 
   public List<MergedFeature> getMergedFeatures() throws GeometryException {
     if (features.isEmpty()) {
@@ -31,7 +53,7 @@ class MinWayIdFinder {
 
     // 1. Bulk merge - single LineMerger pass over all input geometries
     var lineMerger = new LineMerger();
-    for (SourceFeature feature : features) {
+    for (KeptWay feature : features) {
       lineMerger.add(feature.worldGeometry());
     }
     @SuppressWarnings("unchecked")
@@ -52,7 +74,7 @@ class MinWayIdFinder {
     // 3. Attribute each input feature to its output geometry via endpoint lookup,
     // aggregating minId, representingFeature, and length per output geometry.
     var mergedFeatureMap = new HashMap<Geometry, MergedFeature>(mergedGeoms.size() * 2);
-    for (SourceFeature feature : features) {
+    for (KeptWay feature : features) {
       Coordinate[] coords = feature.worldGeometry().getCoordinates();
       if (coords.length == 0)
         continue;

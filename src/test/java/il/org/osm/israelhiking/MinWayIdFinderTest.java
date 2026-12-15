@@ -28,8 +28,8 @@ public class MinWayIdFinderTest {
     @Test
     public void shouldFindMinWayWhenAddingBackwards() throws GeometryException {
         var finder = new MinWayIdFinder();
-        finder.features.add(makeLineFeature(7L, 0, 0, 1, 1));
-        finder.features.add(makeLineFeature(3L, 1, 1, 2, 2));
+        finder.features.add(KeptWay.of(makeLineFeature(7L, 0, 0, 1, 1), 0));
+        finder.features.add(KeptWay.of(makeLineFeature(3L, 1, 1, 2, 2), 0));
         var merged = finder.getMergedFeatures();
         assertEquals(1, merged.size());
         assertEquals(3L, merged.getFirst().minId);
@@ -38,8 +38,8 @@ public class MinWayIdFinderTest {
     @Test
     public void shouldFindMinWayWhenAddingForward() throws GeometryException {
         var finder = new MinWayIdFinder();
-        finder.features.add(makeLineFeature(3L, 1, 1, 2, 2));
-        finder.features.add(makeLineFeature(7L, 0, 0, 1, 1)); // connects to above
+        finder.features.add(KeptWay.of(makeLineFeature(3L, 1, 1, 2, 2), 0));
+        finder.features.add(KeptWay.of(makeLineFeature(7L, 0, 0, 1, 1), 0)); // connects to above
         var merged = finder.getMergedFeatures();
         assertEquals(1, merged.size());
         assertEquals(3L, merged.getFirst().minId);
@@ -48,8 +48,8 @@ public class MinWayIdFinderTest {
     @Test
     public void shouldNotMergeDisconnectedFeatures() throws GeometryException {
         var finder = new MinWayIdFinder();
-        finder.features.add(makeLineFeature(3L, 0, 0, 1, 1));
-        finder.features.add(makeLineFeature(7L, 2, 2, 3, 3));
+        finder.features.add(KeptWay.of(makeLineFeature(3L, 0, 0, 1, 1), 0));
+        finder.features.add(KeptWay.of(makeLineFeature(7L, 2, 2, 3, 3), 0));
         var merged = finder.getMergedFeatures();
         assertEquals(2, merged.size());
     }
@@ -57,9 +57,9 @@ public class MinWayIdFinderTest {
     @Test
     public void shouldMergeMultipleConnectedFeatures() throws GeometryException {
         var finder = new MinWayIdFinder();
-        finder.features.add(makeLineFeature(5L, 0, 0, 1, 1));
-        finder.features.add(makeLineFeature(2L, 2, 2, 3, 3));
-        finder.features.add(makeLineFeature(9L, 1, 1, 2, 2));
+        finder.features.add(KeptWay.of(makeLineFeature(5L, 0, 0, 1, 1), 0));
+        finder.features.add(KeptWay.of(makeLineFeature(2L, 2, 2, 3, 3), 0));
+        finder.features.add(KeptWay.of(makeLineFeature(9L, 1, 1, 2, 2), 0));
         var merged = finder.getMergedFeatures();
         assertEquals(1, merged.size());
         assertEquals(2L, merged.getFirst().minId);
@@ -68,10 +68,10 @@ public class MinWayIdFinderTest {
     @Test
     public void shouldMergeSelfClosingFeatures() throws GeometryException {
         var finder = new MinWayIdFinder();
-        finder.features.add(makeLineFeature(5L, 0, 0, 1, 1));
-        finder.features.add(makeLineFeature(2L, 2, 2, 3, 3));
-        finder.features.add(makeLineFeature(9L, 1, 1, 2, 2));
-        finder.features.add(makeLineFeature(10L, 3, 3, 0, 0));
+        finder.features.add(KeptWay.of(makeLineFeature(5L, 0, 0, 1, 1), 0));
+        finder.features.add(KeptWay.of(makeLineFeature(2L, 2, 2, 3, 3), 0));
+        finder.features.add(KeptWay.of(makeLineFeature(9L, 1, 1, 2, 2), 0));
+        finder.features.add(KeptWay.of(makeLineFeature(10L, 3, 3, 0, 0), 0));
         var merged = finder.getMergedFeatures();
         assertEquals(1, merged.size());
         assertEquals(2L, merged.getFirst().minId);

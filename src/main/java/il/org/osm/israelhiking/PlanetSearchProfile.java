@@ -374,7 +374,8 @@ public class PlanetSearchProfile implements Profile {
     synchronized (single) {
       single.ids.remove(feature.id());
       if (feature.canBeLine()) {
-        single.features.add(withGeometry(feature));
+        single.features.add(KeptWay.of(feature,
+            feature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false)));
       }
 
       if (!single.ids.isEmpty()) {
@@ -387,10 +388,10 @@ public class PlanetSearchProfile implements Profile {
         var firstLine = mergedFeature.geometry;
         var point = GeoUtils.point(((Geometry) firstLine).getCoordinate());
         var lngLatPoint = GeoUtils.worldToLatLonCoords(point).getCoordinate();
-        var pointDocument = this.context.documentFactory().buildMtbDocument(minIdFeature,
+        var pointDocument = this.context.documentFactory().buildMtbDocument(minIdFeature.tags(),
             lngLatPoint.getX(), lngLatPoint.getY(), mergedFeature.length);
         var docId = "OSM_way_" + mergedFeature.minId;
-        var tileId = minIdFeature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false);
+        var tileId = minIdFeature.tileId();
         insertPointToElasticsearch(pointDocument, docId);
         // This was the last way with the same mtb:name, so we can merge the lines and
         // add the feature
@@ -441,7 +442,8 @@ public class PlanetSearchProfile implements Profile {
 
       waterway.ids.remove(feature.id());
       if (feature.canBeLine()) {
-        waterway.features.add(withGeometry(feature));
+        waterway.features.add(KeptWay.of(feature,
+            feature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false)));
       }
       if (!waterway.ids.isEmpty()) {
         return true;
@@ -452,7 +454,7 @@ public class PlanetSearchProfile implements Profile {
         var firstLine = mergedFeature.geometry;
         var point = GeoUtils.point(((Geometry) firstLine).getCoordinate());
         var lngLatPoint = GeoUtils.worldToLatLonCoords(point).getCoordinate();
-        var pointDocument = this.context.documentFactory().buildWaterwayDocument(minIdFeature,
+        var pointDocument = this.context.documentFactory().buildWaterwayDocument(minIdFeature.tags(),
             lngLatPoint.getX(), lngLatPoint.getY(), mergedFeature.length);
         insertPointToElasticsearch(pointDocument, "OSM_way_" + mergedFeature.minId);
         if (!isInterestingPoint(pointDocument)) {
@@ -462,7 +464,7 @@ public class PlanetSearchProfile implements Profile {
 
         var tileFeature = features.geometry(POINTS_LAYER_NAME, point)
             // Override the feature id with the minimal id of the group
-            .setId(minIdFeature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false));
+            .setId(minIdFeature.tileId());
         setFeaturePropertiesFromPointDocument(tileFeature, pointDocument);
       }
       return true;
@@ -507,7 +509,8 @@ public class PlanetSearchProfile implements Profile {
 
       highway.ids.remove(feature.id());
       if (feature.canBeLine()) {
-        highway.features.add(withGeometry(feature));
+        highway.features.add(KeptWay.of(feature,
+            feature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false)));
       }
 
       if (!highway.ids.isEmpty()) {
@@ -518,7 +521,7 @@ public class PlanetSearchProfile implements Profile {
         var minIdFeature = mergedFeature.representingFeature;
         var point = GeoUtils.point((mergedFeature.geometry.getCoordinate()));
         var lngLatPoint = GeoUtils.worldToLatLonCoords(point).getCoordinate();
-        var pointDocument = this.context.documentFactory().buildNamedHighwayDocument(minIdFeature,
+        var pointDocument = this.context.documentFactory().buildNamedHighwayDocument(minIdFeature.tags(),
             lngLatPoint.getX(), lngLatPoint.getY(), mergedFeature.length);
         insertPointToElasticsearch(pointDocument, "OSM_way_" + mergedFeature.minId);
 
@@ -531,7 +534,7 @@ public class PlanetSearchProfile implements Profile {
         // different icon, so adding it to the list of points.
         var tileFeature = features.geometry(POINTS_LAYER_NAME, point)
             // Override the feature id with the minimal id of the group
-            .setId(minIdFeature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false));
+            .setId(minIdFeature.tileId());
         setFeaturePropertiesFromPointDocument(tileFeature, pointDocument);
       }
 
