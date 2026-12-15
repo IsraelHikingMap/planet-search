@@ -298,20 +298,6 @@ public class PlanetSearchProfile implements Profile {
    * relation has no trail head. Its length is added when the tile is written,
    * see {@link #postProcessLayerFeatures}.
    */
-  /**
-   * Returns the feature with its geometry already built, for a feature kept to
-   * be merged or measured later, possibly by another thread.
-   *
-   * A way builds its geometry on first use, from the node location reader of
-   * the thread that read it, and Planetiler's compact node map gives each
-   * thread a reader with its own unsynchronized cache of decoded blocks: built
-   * from another thread, the geometry can come out with the wrong points.
-   */
-  private static SourceFeature withGeometry(SourceFeature feature) throws GeometryException {
-    feature.worldGeometry();
-    return feature;
-  }
-
   private void processOsmRelationFeature(SourceFeature feature, FeatureCollector features) throws GeometryException {
     for (var routeInfo : feature.relationInfo(RelationInfo.class, true)) {
       RelationInfo relation = routeInfo.relation();
@@ -324,10 +310,10 @@ public class PlanetSearchProfile implements Profile {
       synchronized (relation) {
         dropUntrackedRelationMembers(relation);
         if (relation.firstMemberId == feature.id()) {
-          relation.firstMemberFeature = withGeometry(feature);
+          relation.firstMember = RelationInfo.MemberEnds.of(feature);
         }
         if (relation.secondMemberId == feature.id()) {
-          relation.secondMemberFeature = withGeometry(feature);
+          relation.secondMember = RelationInfo.MemberEnds.of(feature);
         }
         if (relation.waysMemberIds.remove(feature.id())) {
           relation.length += feature.lengthMeters();
@@ -347,7 +333,7 @@ public class PlanetSearchProfile implements Profile {
         continue;
       }
       // All relation members were reached. Add a POI element for line relation
-      var point = getFirstPointOfLineRelation(relation.firstMemberFeature, relation.secondMemberFeature);
+      var point = getFirstPointOfLineRelation(relation.firstMember, relation.secondMember);
       var lngLatPoint = GeoUtils.worldToLatLonCoords(point).getCoordinate();
       relation.pointDocument.location = new double[] { lngLatPoint.getX(), lngLatPoint.getY() };
       relation.pointDocument.poiLength = relation.length;
@@ -819,18 +805,18 @@ public class PlanetSearchProfile implements Profile {
    * @return the first point of the trail relation
    * @throws GeometryException
    */
-  private Point getFirstPointOfLineRelation(SourceFeature firstMemberFeature, SourceFeature secondMemberFeature)
+  private Point getFirstPointOfLineRelation(RelationInfo.MemberEnds firstMember, RelationInfo.MemberEnds secondMember)
       throws GeometryException {
-    if (secondMemberFeature == null) {
-      return GeoUtils.point(firstMemberFeature.worldGeometry().getCoordinate());
+    if (secondMember == null) {
+      return GeoUtils.point(firstMember.first());
     }
-
-    var firstMemberGeometry = (LineString) firstMemberFeature.line();
-    var firstMemberStartCoordinate = firstMemberGeometry.getCoordinate();
-    var firstMemberEndCoordinate = firstMemberGeometry.getCoordinateN(firstMemberGeometry.getNumPoints() - 1);
-    var secondMemberGeometry = (LineString) secondMemberFeature.line();
-    var secondMemberStartCoordinate = secondMemberGeometry.getCoordinate();
-    var secondMemberEndCoordinate = secondMemberGeometry.getCoordinateN(secondMemberGeometry.getNumPoints() - 1);
+    if (firstMember.lineEnd() == null || secondMember.lineEnd() == null) {
+      throw new GeometryException("relation_member_not_line", "A relation's first members must be lines");
+    }
+    var firstMemberStartCoordinate = firstMember.lineStart();
+    var firstMemberEndCoordinate = firstMember.lineEnd();
+    var secondMemberStartCoordinate = secondMember.lineStart();
+    var secondMemberEndCoordinate = secondMember.lineEnd();
 
     if (firstMemberStartCoordinate.equals2D(secondMemberStartCoordinate)
         || firstMemberStartCoordinate.equals2D(secondMemberEndCoordinate)) {
@@ -876,8 +862,8 @@ public class PlanetSearchProfile implements Profile {
               superRelation.length += relation.length;
               removedElement = true;
               if (superRelation.firstMemberId == relation.id()) {
-                superRelation.firstMemberFeature = relation.firstMemberFeature;
-                superRelation.secondMemberFeature = relation.secondMemberFeature;
+                superRelation.firstMember = relation.firstMember;
+                superRelation.secondMember = relation.secondMember;
               }
             }
           }
