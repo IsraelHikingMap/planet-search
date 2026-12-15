@@ -43,6 +43,9 @@ public class MainClass {
                 "bbox");
         var supportedLanguages = args.getString("languages", "Languages to support", "en,he,ru,ar,es,de").split(",");
         var esAddress = args.getString("es-address", "Elasticsearch address", "http://localhost:9200");
+        int bulkRequests = args.getInteger("es-bulk-requests",
+                "Bulk requests to keep in flight; each keeps one Elasticsearch write thread busy, as an index has one shard",
+                BulkIndexer.DEFAULT_CONCURRENT_REQUESTS);
         boolean templatesOnly = args.getBoolean("update-templates-only",
                 "Store the search templates of this build in Elasticsearch and exit, without building anything. "
                         + "Updates the queries of a live index without a reindex",
@@ -72,7 +75,7 @@ public class MainClass {
         Planetiler planetiler = Planetiler.create(args);
 
         try (var esClient = ElasticsearchHelper.createElasticsearchClient(esAddress);
-                var bulkListener = new BulkIndexer(esClient)) {
+                var bulkListener = new BulkIndexer(esClient, bulkRequests)) {
             var externalFilePath = args.getString("external-file-path", "External file path", "");
             String area = args.getString("area", "geofabrik area to download", "israel-and-palestine");
             // override this default with osm_path="path/to/data.osm.pbf"
