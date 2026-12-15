@@ -12,15 +12,15 @@ import java.util.Set;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.onthegomap.planetiler.geo.GeoUtils;
 
+import org.locationtech.jts.algorithm.locate.IndexedPointInAreaLocator;
+
 import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Envelope;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.GeometryFactory;
 import org.locationtech.jts.geom.LinearRing;
-import org.locationtech.jts.geom.Point;
+import org.locationtech.jts.geom.Location;
 import org.locationtech.jts.geom.Polygon;
-import org.locationtech.jts.geom.prep.PreparedGeometry;
-import org.locationtech.jts.geom.prep.PreparedGeometryFactory;
 import org.locationtech.jts.index.strtree.STRtree;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,8 +31,11 @@ import co.elastic.clients.elasticsearch.ElasticsearchClient;
  * An in-memory spatial index of container polygons, queried point-by-point to
  * find the places that enclose each POI. Built once (single-threaded) and then
  * queried concurrently from the Planetiler worker threads — {@link STRtree}
- * queries and {@link PreparedGeometry#contains} are both thread-safe once the
- * tree has been built.
+ * queries and {@link IndexedPointInAreaLocator#locate} are both thread-safe
+ * once the tree has been built. Each container's locator is built here rather
+ * than through a {@code PreparedGeometry}, which gives the same answers but
+ * takes a lock on every test, and every point is tested against the same few
+ * country and state polygons from all threads at once.
  *
  * The
  * containers are the same documents the build writes to the bbox index,
@@ -152,7 +155,23 @@ final class ContainerIndex {
     }
   }
 
-  private record Entry(ContainerRecord record, PreparedGeometry prepared) {
+  /**
+   * A container with the locator for its polygon, whose edge index is built
+   * before the entry is shared, so tests from many threads never wait on its
+   * lazy construction.
+   */
+  private record Entry(ContainerRecord record, IndexedPointInAreaLocator locator) {
+
+    static Entry of(ContainerRecord record) {
+      var locator = new IndexedPointInAreaLocator(record.geometry);
+      locator.locate(record.geometry.getCoordinate());
+      return new Entry(record, locator);
+    }
+
+    /** Whether the point is inside the container and not on its boundary. */
+    boolean contains(Coordinate point) {
+      return locator.locate(point) == Location.INTERIOR;
+    }
   }
 
   private final STRtree tree = new STRtree();
@@ -161,7 +180,7 @@ final class ContainerIndex {
   ContainerIndex(Collection<ContainerRecord> records) {
     for (ContainerRecord record : records) {
       tree.insert(record.geometry.getEnvelopeInternal(),
-          new Entry(record, PreparedGeometryFactory.prepare(record.geometry)));
+          Entry.of(record));
     }
     tree.build();
     this.loadedCount = records.size();
@@ -198,7 +217,6 @@ final class ContainerIndex {
       return false;
     }
     Coordinate coordinate = new Coordinate(lng, lat);
-    Point point = GEOMETRY_FACTORY.createPoint(coordinate);
     Envelope box = new Envelope(coordinate);
     box.expandBy(NEAR_ENVELOPE_DEGREES);
     for (Object candidate : tree.query(box)) {
@@ -207,7 +225,7 @@ final class ContainerIndex {
       if (!record.isSamePlaceAs(names, wikidata) || !record.betterThan(rank, id)) {
         continue;
       }
-      if (entry.prepared().contains(point)
+      if (entry.contains(coordinate)
           || GeoUtils.metersBetween(lng, lat, record.centerLng, record.centerLat) <= NEAR_METERS) {
         return true;
       }
@@ -231,15 +249,15 @@ final class ContainerIndex {
     if (loadedCount == 0) {
       return null;
     }
-    Point point = GEOMETRY_FACTORY.createPoint(new Coordinate(lng, lat));
+    Coordinate point = new Coordinate(lng, lat);
     ContainerRecord tightest = null;
-    for (Object candidate : tree.query(point.getEnvelopeInternal())) {
+    for (Object candidate : tree.query(new Envelope(point))) {
       Entry entry = (Entry) candidate;
       ContainerRecord record = entry.record();
       if (record.isCountry() || (tightest != null && record.area >= tightest.area)) {
         continue;
       }
-      if (entry.prepared().contains(point)) {
+      if (entry.contains(point)) {
         tightest = record;
       }
     }
@@ -251,11 +269,11 @@ final class ContainerIndex {
     if (loadedCount == 0) {
       return List.of();
     }
-    Point point = GEOMETRY_FACTORY.createPoint(new Coordinate(lng, lat));
+    Coordinate point = new Coordinate(lng, lat);
     List<ContainerRecord> hits = new ArrayList<>();
-    for (Object candidate : tree.query(point.getEnvelopeInternal())) {
+    for (Object candidate : tree.query(new Envelope(point))) {
       Entry entry = (Entry) candidate;
-      if (entry.prepared().contains(point)) {
+      if (entry.contains(point)) {
         hits.add(entry.record());
       }
     }
