@@ -1,12 +1,15 @@
 package il.org.osm.israelhiking;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -112,6 +115,7 @@ final class StreetIndex {
   private final String pointsIndex;
   private final Path osmPath;
   private final int threads;
+  private CompletableFuture<Void> flushing;
   private final PointDocumentFactory documents;
 
   /**
@@ -149,6 +153,47 @@ final class StreetIndex {
     winners.compute(key, (k, current) -> current == null || wayId < current.wayId()
         ? new StreetWinner(wayId, coordinate)
         : current);
+  }
+
+  /**
+   * Starts {@link #flush} on a thread of its own, once the input pass is over,
+   * so the streets are indexed while the tiles are still being written: the
+   * flush waits on Elasticsearch, the tiles on the CPU. {@link #awaitFlush}
+   * waits for it.
+   */
+  synchronized void startFlush() {
+    if (flushing == null) {
+      flushing = CompletableFuture.runAsync(() -> {
+        try {
+          flush();
+        } catch (IOException e) {
+          throw new UncheckedIOException(e);
+        }
+      }, task -> new Thread(task, "street-flush").start());
+    }
+  }
+
+  /**
+   * Waits for the flush {@link #startFlush} started, or flushes now when none
+   * was, rethrowing what made it fail.
+   */
+  void awaitFlush() throws IOException {
+    CompletableFuture<Void> started;
+    synchronized (this) {
+      started = flushing;
+    }
+    if (started == null) {
+      flush();
+      return;
+    }
+    try {
+      started.join();
+    } catch (CompletionException e) {
+      if (e.getCause() instanceof UncheckedIOException io) {
+        throw io.getCause();
+      }
+      throw e;
+    }
   }
 
   /**

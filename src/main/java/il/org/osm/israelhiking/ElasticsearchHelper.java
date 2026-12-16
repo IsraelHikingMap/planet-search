@@ -261,7 +261,7 @@ public class ElasticsearchHelper {
    * that were built for the live index.
    */
   public static void finalizeRun(ElasticRunContext context) throws Exception {
-    context.streetIndex().flush();
+    context.streetIndex().awaitFlush();
 
     context.bulkListener().close();
 

@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -975,6 +976,15 @@ public class PlanetSearchProfile implements Profile {
    *
    * See: https://github.com/mapbox/mbtiles-spec/blob/master/1.3/spec.md#metadata)
    */
+
+  /** Starts indexing the streets once the OSM input has been read, see {@link StreetIndex#startFlush}. */
+  @Override
+  public void finish(String sourceName, FeatureCollector.Factory featureCollectors,
+      Consumer<FeatureCollector.Feature> next) {
+    if ("osm".equals(sourceName)) {
+      this.context.streetIndex().startFlush();
+    }
+  }
 
   @Override
   public String name() {
