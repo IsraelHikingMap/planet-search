@@ -468,6 +468,27 @@ public class PlanetSearchProfile implements Profile {
         && !element.hasTag("construction");
   }
 
+  /**
+   * Whether a named trail is classified only as a hiking, bicycle or 4x4 trail.
+   * Such a trail is searched for but has no point of its own, or every named
+   * path in the world would crowd the map, while a trail that classifies as
+   * something else, such as ruins, is a point like any other.
+   */
+  private static boolean isPlainTrail(PointDocument pointDocument) {
+    return "icon-hike".equals(pointDocument.poiIcon)
+        || "icon-bike".equals(pointDocument.poiIcon)
+        || "icon-four-by-four".equals(pointDocument.poiIcon);
+  }
+
+  /**
+   * Whether a plain trail has an image to show, which makes it a route in find
+   * routes like a route relation. A footway is left out, since a named one is
+   * mostly a bridge or a promenade in a city.
+   */
+  private static boolean isInterestingTrail(WithTags trail, PointDocument pointDocument) {
+    return pointDocument.image != null && !trail.hasTag("highway", "footway");
+  }
+
   private boolean processHighwayFeautre(SourceFeature feature, FeatureCollector features) throws GeometryException {
     if (!feature.hasTag("highway")) {
       return false;
@@ -507,19 +528,22 @@ public class PlanetSearchProfile implements Profile {
         var lngLatPoint = GeoUtils.worldToLatLonCoords(point).getCoordinate();
         var pointDocument = this.context.documentFactory().buildNamedHighwayDocument(minIdFeature,
             lngLatPoint.getX(), lngLatPoint.getY(), mergedFeature.length);
-        insertPointToElasticsearch(pointDocument, "OSM_way_" + mergedFeature.minId);
+        var docId = "OSM_way_" + mergedFeature.minId;
+        insertPointToElasticsearch(pointDocument, docId);
 
-        if (pointDocument.poiIcon == "icon-hike" ||
-            pointDocument.poiIcon == "icon-bike" ||
-            pointDocument.poiIcon == "icon-four-by-four") {
+        boolean isPlainTrail = isPlainTrail(pointDocument);
+        if (isPlainTrail && !isInterestingTrail(minIdFeature, pointDocument)) {
           continue;
         }
-        // This is a highway with a name, but it's not just a highway as it has a
-        // different icon, so adding it to the list of points.
+        var tileId = minIdFeature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false);
         var tileFeature = features.geometry(POINTS_LAYER_NAME, point)
             // Override the feature id with the minimal id of the group
-            .setId(minIdFeature.vectorTileFeatureId(config.featureSourceIdMultiplier(), false));
+            .setId(tileId);
         setFeaturePropertiesFromPointDocument(tileFeature, pointDocument);
+        if (isPlainTrail) {
+          var routeFeature = features.geometry(ROUTES_LAYER_NAME, mergedFeature.geometry).setId(tileId);
+          setRouteProperties(routeFeature, pointDocument, docId);
+        }
       }
 
       return true;
