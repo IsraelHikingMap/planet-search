@@ -297,8 +297,15 @@ public class PlanetSearchProfile implements Profile {
    * is found and filtered on its own. Rivers are not routes, and an unnamed
    * relation has no trail head. Its length is added when the tile is written,
    * see {@link #postProcessLayerFeatures}.
+   *
+   * Only ways count: Planetiler passes a relation's node members by too, and a
+   * node would complete a relation that has no ways, or stand in for the way
+   * that shares its id.
    */
   private void processOsmRelationFeature(SourceFeature feature, FeatureCollector features) throws GeometryException {
+    if (feature.isPoint()) {
+      return;
+    }
     for (var routeInfo : feature.relationInfo(RelationInfo.class, true)) {
       RelationInfo relation = routeInfo.relation();
       if (feature.canBeLine() && relation.pointDocument.poiIcon != "icon-river"
