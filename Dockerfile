@@ -24,4 +24,4 @@ COPY --from=build /app/target/ ./
 
 VOLUME [ "/data" ]
 
-ENTRYPOINT java $JAVA_OPTS -cp "classes:dependency/*" il.org.osm.israelhiking.MainClass "$0" "$@"
+ENTRYPOINT java --enable-native-access=ALL-UNNAMED $JAVA_OPTS -cp "classes:dependency/*" il.org.osm.israelhiking.MainClass "$0" "$@"
