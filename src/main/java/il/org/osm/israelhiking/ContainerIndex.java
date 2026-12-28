@@ -6,6 +6,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.Map;
 import java.util.Set;
 
@@ -155,34 +156,54 @@ final class ContainerIndex {
   private record Entry(ContainerRecord record, PreparedGeometry prepared) {
   }
 
-  private final STRtree tree = new STRtree();
-  private final int loadedCount;
+  /** The built tree and how many containers it holds. */
+  private record Contents(STRtree tree, int loadedCount) {
+  }
+
+  private final CompletableFuture<Contents> contents;
 
   ContainerIndex(Collection<ContainerRecord> records) {
+    this.contents = CompletableFuture.completedFuture(build(records));
+  }
+
+  private ContainerIndex(CompletableFuture<Contents> contents) {
+    this.contents = contents;
+  }
+
+  private static Contents build(Collection<ContainerRecord> records) {
+    var tree = new STRtree();
     for (ContainerRecord record : records) {
       tree.insert(record.geometry.getEnvelopeInternal(),
           new Entry(record, PreparedGeometryFactory.prepare(record.geometry)));
     }
     tree.build();
-    this.loadedCount = records.size();
+    return new Contents(tree, records.size());
   }
 
   /**
-   * Loads the previous build's containers from the bbox alias; no alias yet
-   * yields an empty index.
+   * Starts loading the previous build's containers from the bbox alias and
+   * returns at once; no alias yet yields an empty index.
+   *
+   * Loading takes about a minute on the planet, and nothing queries the
+   * containers before Planetiler's second pass, so the load runs alongside the
+   * first pass and a query waits for it only if it is still running.
    */
-  static ContainerIndex load(ElasticsearchClient esClient, String bboxAlias) throws IOException {
-    if (!esClient.indices().existsAlias(a -> a.name(bboxAlias)).value()) {
-      LOGGER.info("Container index: no '{}' index yet — this build tags no points", bboxAlias);
-      return new ContainerIndex(List.of());
-    }
+  static ContainerIndex load(ElasticsearchClient esClient, String bboxAlias) {
+    return new ContainerIndex(CompletableFuture.supplyAsync(() -> build(fetch(esClient, bboxAlias))));
+  }
+
+  private static List<ContainerRecord> fetch(ElasticsearchClient esClient, String bboxAlias) {
     try {
+      if (!esClient.indices().existsAlias(a -> a.name(bboxAlias)).value()) {
+        LOGGER.info("Container index: no '{}' index yet — this build tags no points", bboxAlias);
+        return List.of();
+      }
       List<ContainerRecord> records = scroll(esClient, bboxAlias);
       LOGGER.info("Container index: loaded {} containers from '{}'", records.size(), bboxAlias);
-      return new ContainerIndex(records);
+      return records;
     } catch (Exception e) {
       LOGGER.error("Container index: failed to load containers from '{}'", bboxAlias, e);
-      return new ContainerIndex(List.of());
+      return List.of();
     }
   }
 
@@ -194,14 +215,15 @@ final class ContainerIndex {
    */
   boolean coveredByBetterPlace(double lat, double lng, Collection<String> names, String wikidata,
       PlaceHelper.PlaceRank rank, long id) {
-    if (loadedCount == 0) {
+    var loaded = contents.join();
+    if (loaded.loadedCount() == 0) {
       return false;
     }
     Coordinate coordinate = new Coordinate(lng, lat);
     Point point = GEOMETRY_FACTORY.createPoint(coordinate);
     Envelope box = new Envelope(coordinate);
     box.expandBy(NEAR_ENVELOPE_DEGREES);
-    for (Object candidate : tree.query(box)) {
+    for (Object candidate : loaded.tree().query(box)) {
       Entry entry = (Entry) candidate;
       ContainerRecord record = entry.record();
       if (!record.isSamePlaceAs(names, wikidata) || !record.betterThan(rank, id)) {
@@ -228,12 +250,13 @@ final class ContainerIndex {
    * towns apart.
    */
   String tightestContainerName(double lat, double lng) {
-    if (loadedCount == 0) {
+    var loaded = contents.join();
+    if (loaded.loadedCount() == 0) {
       return null;
     }
     Point point = GEOMETRY_FACTORY.createPoint(new Coordinate(lng, lat));
     ContainerRecord tightest = null;
-    for (Object candidate : tree.query(point.getEnvelopeInternal())) {
+    for (Object candidate : loaded.tree().query(point.getEnvelopeInternal())) {
       Entry entry = (Entry) candidate;
       ContainerRecord record = entry.record();
       if (record.isCountry() || (tightest != null && record.area >= tightest.area)) {
@@ -248,12 +271,13 @@ final class ContainerIndex {
 
   /** The containers that enclose the given coordinate, in no particular order. */
   private List<ContainerRecord> containing(double lat, double lng) {
-    if (loadedCount == 0) {
+    var loaded = contents.join();
+    if (loaded.loadedCount() == 0) {
       return List.of();
     }
     Point point = GEOMETRY_FACTORY.createPoint(new Coordinate(lng, lat));
     List<ContainerRecord> hits = new ArrayList<>();
-    for (Object candidate : tree.query(point.getEnvelopeInternal())) {
+    for (Object candidate : loaded.tree().query(point.getEnvelopeInternal())) {
       Entry entry = (Entry) candidate;
       if (entry.prepared().contains(point)) {
         hits.add(entry.record());
