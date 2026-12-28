@@ -57,6 +57,11 @@ final class BulkIndexer implements BulkListener<Void>, AutoCloseable {
   private final AtomicBoolean ingesterClosed = new AtomicBoolean(false);
   private final BulkIngester<Void> bulkIngester;
 
+  /**
+   * Allows one request in flight per core: Elasticsearch indexes a bulk request
+   * to a single-shard index on one write thread, so the number of requests in
+   * flight is the number of cores it can index on.
+   */
   BulkIndexer(ElasticsearchClient esClient) {
     this.esClient = esClient;
     this.retryExecutor = Executors.newFixedThreadPool(RETRY_POOL_SIZE, r -> {
@@ -68,7 +73,7 @@ final class BulkIndexer implements BulkListener<Void>, AutoCloseable {
         .client(esClient)
         .maxOperations(5_000)
         .maxSize(5 * 1024 * 1024)
-        .maxConcurrentRequests(8)
+        .maxConcurrentRequests(Runtime.getRuntime().availableProcessors())
         .backoffPolicy(BackoffPolicy.noBackoff())
         .listener(this));
   }
