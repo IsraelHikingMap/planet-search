@@ -1,31 +1,20 @@
 package il.org.osm.israelhiking;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.LongAdder;
-import java.util.function.Consumer;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.carrotsearch.hppc.LongLongHashMap;
+import com.onthegomap.planetiler.reader.SourceFeature;
 import com.onthegomap.planetiler.reader.WithTags;
-import com.onthegomap.planetiler.reader.osm.OsmBlockSource;
-import com.onthegomap.planetiler.reader.osm.OsmElement;
-import com.onthegomap.planetiler.reader.osm.OsmInputFile;
 
+import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperation;
 
 /**
@@ -37,16 +26,17 @@ import co.elastic.clients.elasticsearch.core.bulk.BulkOperation;
  * smallest OSM way id wins, so the document id maps back to a real, editable
  * element.
  *
- * The merge cannot finish until the last segment has streamed by, and there are
- * tens of millions of streets on the planet — so what is held between the two
- * has to be small. This keeps two longs per street: the winning way id and its
- * point, packed. Names are held as 64-bit hashes rather than strings, and no
- * document is built during the input pass at all.
+ * A street is indexed as soon as a segment takes the lead, rather than once
+ * the input pass is over, so the streets — about half the documents of a
+ * planet build — are indexed alongside everything else instead of after it.
+ * The input is sorted by id and read in order, so the first segment of a street
+ * is almost always its smallest; only when the workers finish blocks out of
+ * order does a smaller segment come later. It is then indexed too, and the
+ * segment it beat is deleted by {@link #deleteReplaced}, once nothing indexed
+ * during the pass is still in flight.
  *
- * The documents are built in {@link #flush}, from a second read of the OSM
- * input that decodes only the ways that won. That read needs no node locations
- * — every street's point was already recorded — so it is a sequential scan of
- * the input, not a second planetiler pass.
+ * There are tens of millions of streets on the planet, so what is held per
+ * street is small: the winning way id under a key of two 64-bit hashes.
  *
  * Streets are search only: this class feeds Elasticsearch, never the tile
  * layer.
@@ -75,11 +65,8 @@ final class StreetIndex {
    */
   private static final long GRID_COLUMNS = Math.round(360.0 / STREET_GRID_DEGREES) + 1;
 
-  /** Fixed-point degrees — OSM's own coordinate precision, about a centimetre. */
-  private static final double COORDINATE_SCALE = 1e7;
-
-  /** How long the second read may take before the build gives up on it. */
-  private static final long RESCAN_TIMEOUT_HOURS = 6;
+  /** How many deletes go to Elasticsearch in one request. */
+  private static final int DELETE_BATCH_SIZE = 5_000;
 
   /**
    * A named street scoped to the settlement that holds it, both as 64-bit
@@ -87,10 +74,6 @@ final class StreetIndex {
    * gigabytes.
    */
   private record StreetKey(long name, long scope) {
-  }
-
-  /** The way that represents a street: the smallest id seen, and its point. */
-  private record StreetWinner(long wayId, long coordinate) {
   }
 
   /** Whether a highway tag value is a routable street this helper merges. */
@@ -103,7 +86,11 @@ final class StreetIndex {
     return isStreetHighway(feature.getString("highway")) && feature.hasTag("name");
   }
 
-  private final ConcurrentHashMap<StreetKey, StreetWinner> winners = new ConcurrentHashMap<>();
+  /** The smallest way id seen per street. */
+  private final ConcurrentHashMap<StreetKey, Long> winners = new ConcurrentHashMap<>();
+
+  /** Ways that were indexed for a street and later lost it to a smaller id. */
+  private final ConcurrentLinkedQueue<Long> replaced = new ConcurrentLinkedQueue<>();
 
   /**
    * Segments seen, to report against the number of streets kept — the gap is
@@ -113,226 +100,105 @@ final class StreetIndex {
 
   private final BulkIndexer bulkIndexer;
   private final String pointsIndex;
-  private final Path osmPath;
-  private final int threads;
-  private CompletableFuture<Void> flushing;
   private final PointDocumentFactory documents;
 
   /**
-   * @param bulkIndexer where the merged street documents are handed to be
-   *                    indexed
+   * @param bulkIndexer where the street documents are handed to be indexed
    * @param pointsIndex the index they are written to
-   * @param osmPath     the OSM input, read again in {@link #flush} to build the
-   *                    documents of the streets that won
-   * @param threads     how many threads that read may decode blocks on
    * @param documents   builds a street's document from the way that represents
    *                    it
    */
-  StreetIndex(BulkIndexer bulkIndexer, String pointsIndex, Path osmPath, int threads,
-      PointDocumentFactory documents) {
+  StreetIndex(BulkIndexer bulkIndexer, String pointsIndex, PointDocumentFactory documents) {
     this.bulkIndexer = bulkIndexer;
     this.pointsIndex = pointsIndex;
-    this.osmPath = osmPath;
-    this.threads = threads;
     this.documents = documents;
   }
 
   /**
-   * Records one segment of a street, keeping the segment with the smallest way
-   * id per street. Nothing but that id and the point is kept: the document is
-   * built later, in {@link #flush}.
+   * Records one segment of a street and indexes it when it now represents the
+   * street.
    *
    * @param containerName the name of the settlement the segment falls in, or
    *                      null when it falls in none — then the point's grid
    *                      cell scopes the name instead
    */
-  void add(long wayId, String name, String containerName, double lng, double lat) {
+  void add(SourceFeature way, String containerName, double lng, double lat) {
+    if (!claim(way.id(), way.getString("name"), containerName, lng, lat)) {
+      return;
+    }
+    var document = documents.buildStreetDocument(way, lng, lat);
+    bulkIndexer.add(BulkOperation.of(op -> op
+        .index(idx -> idx
+            .index(pointsIndex)
+            .id("OSM_way_" + way.id())
+            .document(document))));
+  }
+
+  /**
+   * Makes the segment the street's representative when its way id is the
+   * smallest seen so far, remembering the way it replaced so its document can
+   * be deleted.
+   *
+   * @return whether the segment now represents its street
+   */
+  boolean claim(long wayId, String name, String containerName, double lng, double lat) {
     segments.increment();
     var key = new StreetKey(hash(name), containerName != null ? hash(containerName) : gridCell(lng, lat));
-    long coordinate = packCoordinate(lng, lat);
-    winners.compute(key, (k, current) -> current == null || wayId < current.wayId()
-        ? new StreetWinner(wayId, coordinate)
-        : current);
-  }
-
-  /**
-   * Starts {@link #flush} on a thread of its own, once the input pass is over,
-   * so the streets are indexed while the tiles are still being written: the
-   * flush waits on Elasticsearch, the tiles on the CPU. {@link #awaitFlush}
-   * waits for it.
-   */
-  synchronized void startFlush() {
-    if (flushing == null) {
-      flushing = CompletableFuture.runAsync(() -> {
-        try {
-          flush();
-        } catch (IOException e) {
-          throw new UncheckedIOException(e);
-        }
-      }, task -> new Thread(task, "street-flush").start());
-    }
-  }
-
-  /**
-   * Waits for the flush {@link #startFlush} started, or flushes now when none
-   * was, rethrowing what made it fail.
-   */
-  void awaitFlush() throws IOException {
-    CompletableFuture<Void> started;
-    synchronized (this) {
-      started = flushing;
-    }
-    if (started == null) {
-      flush();
-      return;
-    }
-    try {
-      started.join();
-    } catch (CompletionException e) {
-      if (e.getCause() instanceof UncheckedIOException io) {
-        throw io.getCause();
+    var won = new boolean[1];
+    var previous = new long[] { -1 };
+    winners.compute(key, (k, current) -> {
+      if (current != null && current <= wayId) {
+        return current;
       }
-      throw e;
+      won[0] = true;
+      previous[0] = current == null ? -1 : current;
+      return wayId;
+    });
+    if (previous[0] >= 0) {
+      replaced.add(previous[0]);
     }
+    return won[0];
   }
 
   /**
-   * Builds and emits one document per merged street, by reading the OSM input
-   * again and decoding only the ways that won their street. Called from the
-   * finalize step, once the input pass is over and every street's minimal id is
-   * known.
+   * Deletes the documents of the ways that lost their street to a smaller id.
+   * Must run once every document indexed during the input pass has been
+   * written, so a delete cannot overtake the write it undoes.
    */
-  void flush() throws IOException {
-    int held = winners.size();
-    LOGGER.info("Street index: {} street segments merged into {} streets held in memory (heap used ~{} MB)",
-        segments.sum(), held, usedHeapMegabytes());
-    if (held == 0) {
-      return;
-    }
-    var coordinateByWayId = new LongLongHashMap(held);
-    for (StreetWinner winner : winners.values()) {
-      coordinateByWayId.put(winner.wayId(), winner.coordinate());
-    }
+  void deleteReplaced(ElasticsearchClient esClient) throws IOException {
+    LOGGER.info("Street index: {} street segments merged into {} streets; {} indexed out of order and deleted",
+        segments.sum(), winners.size(), replaced.size());
     winners.clear();
+    List<BulkOperation> batch = new ArrayList<>(DELETE_BATCH_SIZE);
+    for (Long wayId : replaced) {
+      batch.add(BulkOperation.of(op -> op.delete(d -> d.index(pointsIndex).id("OSM_way_" + wayId))));
+      if (batch.size() == DELETE_BATCH_SIZE) {
+        delete(esClient, batch);
+      }
+    }
+    delete(esClient, batch);
+    replaced.clear();
+  }
 
-    if (!Files.exists(osmPath)) {
-      LOGGER.error("Street index: {} is no longer there, so {} streets cannot be built and go unindexed",
-          osmPath, held);
+  private void delete(ElasticsearchClient esClient, List<BulkOperation> batch) throws IOException {
+    if (batch.isEmpty()) {
       return;
     }
-    rescan(coordinateByWayId);
-  }
-
-  /**
-   * Reads the blocks of the OSM input that can hold ways, see
-   * {@link #wayBlocks}, and builds a document for every way that represents a
-   * street. Blocks are decoded on a bounded pool — the queue is small on
-   * purpose, so a slow consumer stalls the reader rather than letting undecoded
-   * blocks pile up in memory, which is the thing this whole class is avoiding.
-   * The reader waits for room in the queue rather than decoding a block itself:
-   * while it decoded, the workers emptied the queue and stood idle, and 3M
-   * north-america streets took 134 s instead of 98.
-   */
-  private void rescan(LongLongHashMap coordinateByWayId) throws IOException {
-    long startTime = System.currentTimeMillis();
-    var emitted = new LongAdder();
-    var executor = new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS,
-        new ArrayBlockingQueue<>(threads * 2), StreetIndex::waitForRoom);
-    var input = new OsmInputFile(osmPath, true);
-    boolean sorted = input.getHeader().optionalFeaturesList().contains("Sort.Type_then_ID");
-    try (var source = input.get()) {
-      var blocks = wayBlocks(source, sorted);
-      LOGGER.info("Street index: reading {} blocks of {} that can hold ways", blocks.size(), osmPath);
-      blocks.forEach(block -> executor.execute(() -> {
-        for (OsmElement element : block.decodeElements()) {
-          if (!(element instanceof OsmElement.Way way) || !coordinateByWayId.containsKey(way.id())) {
-            continue;
-          }
-          long coordinate = coordinateByWayId.get(way.id());
-          var document = documents.buildStreetDocument(way, longitudeOf(coordinate), latitudeOf(coordinate));
-          this.bulkIndexer.add(BulkOperation.of(op -> op
-              .index(idx -> idx
-                  .index(pointsIndex)
-                  .id("OSM_way_" + way.id())
-                  .document(document))));
-          emitted.increment();
-        }
-      }));
-      executor.shutdown();
-      if (!executor.awaitTermination(RESCAN_TIMEOUT_HOURS, TimeUnit.HOURS)) {
-        LOGGER.error("Street index: reading {} did not finish in {}h, some streets go unindexed",
-            osmPath, RESCAN_TIMEOUT_HOURS);
-      }
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new IOException("Interrupted while reading " + osmPath + " for the street documents", e);
-    } finally {
-      executor.shutdownNow();
+    var response = esClient.bulk(b -> b.operations(batch));
+    if (response.errors()) {
+      LOGGER.warn("Street index: some of {} replaced streets could not be deleted", batch.size());
     }
-    LOGGER.info("Street index: built {} street documents from {} in {}ms (heap used ~{} MB)",
-        emitted.sum(), osmPath, System.currentTimeMillis() - startTime, usedHeapMegabytes());
-  }
-
-  /**
-   * The blocks of the input that can hold ways, in file order, not yet decoded.
-   *
-   * A file sorted by type and id, as its header says published extracts and the
-   * planet are, has its nodes first, then its ways, then its relations: the ways
-   * lie between the last block that starts with a node and the first that
-   * starts with a relation, which a binary search finds by decoding a few dozen
-   * blocks. The nodes, most of the file and most of the cost of decoding it, are
-   * then never decoded. An unsorted file gives all its blocks.
-   */
-  static List<OsmBlockSource.Block> wayBlocks(OsmBlockSource source, boolean sorted) {
-    List<OsmBlockSource.Block> blocks = new ArrayList<>();
-    source.forEachBlock(blocks::add);
-    if (!sorted) {
-      return blocks;
-    }
-    int firstNotNode = firstBlockStartingWith(blocks, 1);
-    return blocks.subList(Math.max(0, firstNotNode - 1), firstBlockStartingWith(blocks, 2));
-  }
-
-  /**
-   * The first block whose first element is of {@code kind} or a later one (0
-   * node, 1 way, 2 relation), or the number of blocks when none is.
-   */
-  private static int firstBlockStartingWith(List<OsmBlockSource.Block> blocks, int kind) {
-    int low = 0;
-    int high = blocks.size();
-    while (low < high) {
-      int middle = (low + high) >>> 1;
-      var elements = blocks.get(middle).decodeElements().iterator();
-      int found = !elements.hasNext() ? 0 : switch (elements.next()) {
-        case OsmElement.Node node -> 0;
-        case OsmElement.Way way -> 1;
-        default -> 2;
-      };
-      if (found >= kind) {
-        high = middle;
-      } else {
-        low = middle + 1;
-      }
-    }
-    return low;
-  }
-
-  /** Queues a block for the workers, waiting while the queue is full. */
-  private static void waitForRoom(Runnable task, ThreadPoolExecutor executor) {
-    if (executor.isShutdown()) {
-      throw new RejectedExecutionException("The street reader was shut down");
-    }
-    try {
-      executor.getQueue().put(task);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new RejectedExecutionException("Interrupted while queueing a block of streets", e);
-    }
+    batch.clear();
   }
 
   /** The way ids that represent the merged streets, smallest first. */
   long[] winningWayIds() {
-    return winners.values().stream().mapToLong(StreetWinner::wayId).sorted().toArray();
+    return winners.values().stream().mapToLong(Long::longValue).sorted().toArray();
+  }
+
+  /** The way ids that were indexed for a street and lost it, smallest first. */
+  long[] replacedWayIds() {
+    return replaced.stream().mapToLong(Long::longValue).sorted().toArray();
   }
 
   /**
@@ -356,24 +222,5 @@ final class StreetIndex {
     long lngCell = (long) Math.floor((lng + 180.0) / STREET_GRID_DEGREES);
     // Negative, to stay clear of the hashes of the containers that have a name.
     return -(latCell * GRID_COLUMNS + lngCell) - 1;
-  }
-
-  /** Both ordinates in one long, as fixed-point degrees. */
-  private static long packCoordinate(double lng, double lat) {
-    return (Math.round(lng * COORDINATE_SCALE) << 32) | (Math.round(lat * COORDINATE_SCALE) & 0xffffffffL);
-  }
-
-  private static double longitudeOf(long coordinate) {
-    return (int) (coordinate >> 32) / COORDINATE_SCALE;
-  }
-
-  private static double latitudeOf(long coordinate) {
-    return (int) coordinate / COORDINATE_SCALE;
-  }
-
-  /** Heap in use, to size what the merge actually costs on a planet build. */
-  private static long usedHeapMegabytes() {
-    var runtime = Runtime.getRuntime();
-    return (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
   }
 }

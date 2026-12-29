@@ -8,20 +8,57 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Downloads the extract once for both jobs, cached per day. When Geofabrik
+  # can't be reached, the newest cached extract is used instead.
+  OSM:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Get date
+        id: date
+        run: echo "today=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - name: Restore extract
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: israel-and-palestine.osm.pbf
+          key: osm-israel-and-palestine-${{ steps.date.outputs.today }}
+          restore-keys: osm-israel-and-palestine-
+      - name: Download extract
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          if curl -fL --retry 5 --retry-all-errors --retry-delay 30 -o download.osm.pbf \
+              https://download.geofabrik.de/asia/israel-and-palestine-latest.osm.pbf; then
+            mv download.osm.pbf israel-and-palestine.osm.pbf
+          elif [ -f israel-and-palestine.osm.pbf ]; then
+            echo "::warning::Geofabrik is unreachable, using the newest cached extract"
+          else
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: osm
+          path: israel-and-palestine.osm.pbf
+          retention-days: 1
+
   Docker:
+    needs: OSM
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: osm
+          path: ./data/input
       - name: End to End tests setup
         run: docker compose up -d elasticsearch
       - name: Docker Build
         run: docker compose build planet-search
       - name: Build index and PMTiles
         run: |-
-          mkdir -p ./data/input
           cp ./src/test/resources/external.geojson ./data/input/external.geojson
-          docker compose up planet-search 
+          docker compose run --rm planet-search --es-address=http://localhost:9200 --external-file-path=data/sources/external.geojson
       - name: End to End tests using curl
         run: |
           curl -s -X GET http://localhost:9200/points/_search?pretty -H 'Content-Type: application/json'
@@ -30,10 +67,15 @@ jobs:
         run: echo "global_points.pmtiles file was not created" && exit 1
 
   Java:
+    needs: OSM
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: osm
+          path: ./data/sources
       - name: Set up JDK
         uses: actions/setup-java@v6
         with:

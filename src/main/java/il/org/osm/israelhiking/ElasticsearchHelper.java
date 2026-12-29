@@ -1,6 +1,5 @@
 package il.org.osm.israelhiking;
 
-import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.logging.Level;
@@ -243,14 +242,12 @@ public class ElasticsearchHelper {
       String pointsIndexAlias,
       String bboxIndexAlias,
       String[] supportedLanguages,
-      ContainerIndex containerIndex,
-      Path osmPath,
-      int threads) throws Exception {
+      ContainerIndex containerIndex) throws Exception {
     var targetPointsIndex = ElasticsearchHelper.createPointsIndex(esClient, pointsIndexAlias,
         supportedLanguages);
     var targetBBoxIndex = ElasticsearchHelper.createBBoxIndex(esClient, bboxIndexAlias, supportedLanguages);
     var documentFactory = new PointDocumentFactory(supportedLanguages, containerIndex);
-    var streetIndex = new StreetIndex(bulkIndexer, targetPointsIndex, osmPath, threads, documentFactory);
+    var streetIndex = new StreetIndex(bulkIndexer, targetPointsIndex, documentFactory);
     return new ElasticRunContext(esClient, pointsIndexAlias, bboxIndexAlias, targetPointsIndex, targetBBoxIndex,
         supportedLanguages, bulkIndexer, containerIndex, streetIndex, documentFactory);
   }
@@ -261,9 +258,9 @@ public class ElasticsearchHelper {
    * that were built for the live index.
    */
   public static void finalizeRun(ElasticRunContext context) throws Exception {
-    context.streetIndex().awaitFlush();
-
     context.bulkListener().close();
+
+    context.streetIndex().deleteReplaced(context.esClient());
 
     context.esClient().indices().refresh(r -> r.index(context.pointsIndexTarget(), context.bboxIndexTarget()));
 
