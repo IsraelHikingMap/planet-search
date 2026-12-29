@@ -77,12 +77,9 @@ public class MainClass {
             String area = args.getString("area", "geofabrik area to download", "israel-and-palestine");
             // override this default with osm_path="path/to/data.osm.pbf"
             var defaultOsmPath = Path.of("data", "sources", area + ".osm.pbf");
-            // Resolved the way addOsmSource resolves it below, since the street
-            // merge reads this file again at the end to build its documents.
-            var osmPath = Path.of(args.getString("osm_path", "osm OSM input file path", defaultOsmPath.toString()));
             var containerIndex = ContainerIndex.load(esClient, bboxIndexAlias);
             var context = ElasticsearchHelper.initRun(esClient, bulkListener, pointsIndexAlias, bboxIndexAlias,
-                    supportedLanguages, containerIndex, osmPath, planetiler.config().threads());
+                    supportedLanguages, containerIndex);
             var profile = new PlanetSearchProfile(planetiler.config(), context);
 
             planetiler.setProfile(profile);

@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.nio.file.Path;
 import java.util.Map;
 
 import org.junit.jupiter.api.Tag;
@@ -28,11 +27,10 @@ public class StreetIndexTest {
     /** No point in this test falls in a container. */
     private static final String NO_CONTAINER = null;
 
-    // These tests only exercise the merge, which touches none of what the flush
-    // needs to read the OSM input and index what it finds, so none of it is
-    // wired up here.
+    // These tests only exercise the merge, which touches none of what indexing
+    // a street needs, so none of it is wired up here.
     private StreetIndex mergeOnly() {
-        return new StreetIndex(null, "points", Path.of("never-read.osm.pbf"), 1, null);
+        return new StreetIndex(null, "points", null);
     }
 
     @Test
@@ -46,9 +44,9 @@ public class StreetIndexTest {
     @Test
     public void mergesSameNameAndCityIntoOneStreetAtMinId() {
         var helper = mergeOnly();
-        helper.add(7L, "הרצל", "חיפה", 34.0, 32.0);
-        helper.add(3L, "הרצל", "חיפה", 34.01, 32.01);
-        helper.add(9L, "הרצל", "חיפה", 34.02, 32.02);
+        helper.claim(7L, "הרצל", "חיפה", 34.0, 32.0);
+        helper.claim(3L, "הרצל", "חיפה", 34.01, 32.01);
+        helper.claim(9L, "הרצל", "חיפה", 34.02, 32.02);
 
         assertArrayEquals(new long[] { 3L }, helper.winningWayIds());
     }
@@ -56,8 +54,8 @@ public class StreetIndexTest {
     @Test
     public void keepsSameNameInDifferentCitiesApart() {
         var helper = mergeOnly();
-        helper.add(7L, "הרצל", "חיפה", 34.0, 32.0);
-        helper.add(5L, "הרצל", "נתניה", 34.85, 32.3);
+        helper.claim(7L, "הרצל", "חיפה", 34.0, 32.0);
+        helper.claim(5L, "הרצל", "נתניה", 34.85, 32.3);
 
         assertArrayEquals(new long[] { 5L, 7L }, helper.winningWayIds());
     }
@@ -67,8 +65,8 @@ public class StreetIndexTest {
     @Test
     public void mergesSegmentsFarApartWithinTheSameCity() {
         var helper = mergeOnly();
-        helper.add(7L, "הרצל", "חיפה", 34.0, 32.0);
-        helper.add(3L, "הרצל", "חיפה", 34.4, 32.4);
+        helper.claim(7L, "הרצל", "חיפה", 34.0, 32.0);
+        helper.claim(3L, "הרצל", "חיפה", 34.4, 32.4);
 
         assertArrayEquals(new long[] { 3L }, helper.winningWayIds());
     }
@@ -76,9 +74,9 @@ public class StreetIndexTest {
     @Test
     public void scopesByGridCellWhenThereIsNoCity() {
         var helper = mergeOnly();
-        helper.add(7L, "דרך", NO_CONTAINER, 34.0, 30.0);
-        helper.add(3L, "דרך", NO_CONTAINER, 34.0, 30.0);
-        helper.add(5L, "דרך", NO_CONTAINER, 35.0, 31.0);
+        helper.claim(7L, "דרך", NO_CONTAINER, 34.0, 30.0);
+        helper.claim(3L, "דרך", NO_CONTAINER, 34.0, 30.0);
+        helper.claim(5L, "דרך", NO_CONTAINER, 35.0, 31.0);
 
         assertArrayEquals(new long[] { 3L, 5L }, helper.winningWayIds());
     }
@@ -86,9 +84,21 @@ public class StreetIndexTest {
     @Test
     public void keepsDifferentNamesInOneCityApart() {
         var helper = mergeOnly();
-        helper.add(7L, "הרצל", "חיפה", 34.0, 32.0);
-        helper.add(3L, "ביאליק", "חיפה", 34.0, 32.0);
+        helper.claim(7L, "הרצל", "חיפה", 34.0, 32.0);
+        helper.claim(3L, "ביאליק", "חיפה", 34.0, 32.0);
 
         assertEquals(2, helper.winningWayIds().length);
+    }
+
+    @Test
+    public void remembersTheSegmentsThatLostTheirStreet() {
+        var helper = mergeOnly();
+        assertTrue(helper.claim(7L, "הרצל", "חיפה", 34.0, 32.0));
+        assertTrue(helper.claim(3L, "הרצל", "חיפה", 34.01, 32.01));
+        assertFalse(helper.claim(9L, "הרצל", "חיפה", 34.02, 32.02));
+        assertTrue(helper.claim(1L, "הרצל", "חיפה", 34.03, 32.03));
+
+        assertArrayEquals(new long[] { 1L }, helper.winningWayIds());
+        assertArrayEquals(new long[] { 3L, 7L }, helper.replacedWayIds());
     }
 }

@@ -2,6 +2,8 @@ package il.org.osm.israelhiking;
 
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -60,17 +62,28 @@ public class E2ETest {
 
     private ElasticsearchClient esClient;
 
+    /**
+     * Builds the index twice, so the second build tags points with the
+     * containers of the first.
+     *
+     * The extract is downloaded only when it is not there yet: with the file in
+     * place, Planetiler does not contact Geofabrik at all, so the CI, which
+     * downloads it beforehand, does not fail when Geofabrik can't be reached.
+     */
     @BeforeAll
     void buildIndex() throws Exception {
-        var arguments = new ArrayList<String>(List.of("--download",
+        var arguments = List.of(
                 "--area", AREA,
                 "--external-file-path", EXTERNAL_FILE,
                 "--es-address", ES_ADDRESS,
                 "--es-points-index-alias", POINTS_ALIAS,
-                "--es-bbox-index-alias", BBOX_ALIAS));
+                "--es-bbox-index-alias", BBOX_ALIAS);
 
-        MainClass.main(arguments.toArray(String[]::new));
-        arguments.remove("--download");
+        if (!Files.exists(Path.of("data", "sources", AREA + ".osm.pbf"))) {
+            MainClass.main(Stream.concat(Stream.of("--download"), arguments.stream()).toArray(String[]::new));
+        } else {
+            MainClass.main(arguments.toArray(String[]::new));
+        }
         MainClass.main(arguments.toArray(String[]::new));
         esClient = ElasticsearchHelper.createElasticsearchClient(ES_ADDRESS);
     }

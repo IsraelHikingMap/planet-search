@@ -9,7 +9,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -558,16 +557,10 @@ public class PlanetSearchProfile implements Profile {
   }
 
   /**
-   * Records a named street line for the merge that runs after the input pass:
-   * the street's segments are keyed by name and enclosing container so its many
-   * ways collapse into one search document under its minimal way id. Streets are
-   * search only, so this never emits a tile feature.
-   *
-   * This runs on every named road way on the planet and all but one segment per
-   * street is then thrown away, so it does the least it can: it records the way
-   * id, the point and the settlement's name, and builds no document at all.
-   * {@link StreetIndex#flush} builds the document for the segment that wins,
-   * through {@link #buildStreetDocument}.
+   * Hands a named street line to the street merge: the street's segments are
+   * keyed by name and enclosing container so its many ways collapse into one
+   * search document under its minimal way id. Streets are search only, so this
+   * never emits a tile feature.
    */
   private boolean processStreetFeature(SourceFeature feature) throws GeometryException {
     if (!StreetIndex.isStreet(feature) || !feature.canBeLine()) {
@@ -576,8 +569,7 @@ public class PlanetSearchProfile implements Profile {
     var startPoint = feature.line().getCoordinate();
     double lng = GeoUtils.getWorldLon(startPoint.getX());
     double lat = GeoUtils.getWorldLat(startPoint.getY());
-    this.context.streetIndex().add(feature.id(), feature.getString("name"),
-        this.context.containerIndex().tightestContainerName(lat, lng), lng, lat);
+    this.context.streetIndex().add(feature, this.context.containerIndex().tightestContainerName(lat, lng), lng, lat);
     return true;
   }
 
@@ -1007,15 +999,6 @@ public class PlanetSearchProfile implements Profile {
    *
    * See: https://github.com/mapbox/mbtiles-spec/blob/master/1.3/spec.md#metadata)
    */
-
-  /** Starts indexing the streets once the OSM input has been read, see {@link StreetIndex#startFlush}. */
-  @Override
-  public void finish(String sourceName, FeatureCollector.Factory featureCollectors,
-      Consumer<FeatureCollector.Feature> next) {
-    if ("osm".equals(sourceName)) {
-      this.context.streetIndex().startFlush();
-    }
-  }
 
   @Override
   public String name() {
